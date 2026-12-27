@@ -460,7 +460,6 @@ class InputModel {
   final isPhysicalMouse = false.obs;
   // In-app damping for Bluetooth mouse on HarmonyOS (leaves system pointer speed unchanged).
   static const double _kOhosMouseDamping = 0.7;
-  static const double _kOhosMouseEdgeMargin = 200.0;
   Offset? _ohosRawMouseLast;
   Offset? _ohosDampedMousePos;
   int _lastButtons = 0;
@@ -1951,20 +1950,21 @@ class InputModel {
     final delta = raw - rawLast;
     if (delta == 0.0) return dampedLast;
     var next = dampedLast + delta * _kOhosMouseDamping;
-    if (extent > 0) {
-      // Smoothly converge to the exact edge so the remote cursor can always
-      // reach the Windows taskbar, Start button, scrollbars, and close buttons.
-      final margin = min(_kOhosMouseEdgeMargin, extent * 0.25);
-      if (delta < 0 && raw < margin) {
-        final t = (1.0 - (raw / margin)).clamp(0.0, 1.0);
-        next = ui.lerpDouble(next, raw, t * t)!;
-      } else if (delta > 0 && raw > extent - margin) {
-        final t = (1.0 - ((extent - raw) / margin)).clamp(0.0, 1.0);
-        next = ui.lerpDouble(next, raw, t * t)!;
-      }
-      next = next.clamp(0.0, extent);
+    if (extent <= 0) return next;
+    // Distribute any trailing lag smoothly across the entire remaining distance
+    // to the target edge (0 or extent) instead of snapping inside a narrow edge
+    // margin. Prevents sudden acceleration/slip during steady drags while still
+    // guaranteeing the remote cursor reaches all four screen edges.
+    if (delta < 0 && next > raw && rawLast > 0) {
+      final frac = (-delta / rawLast).clamp(0.0, 1.0);
+      final catchUp = (dampedLast - rawLast) * frac;
+      if (catchUp > 0) next -= catchUp;
+    } else if (delta > 0 && next < raw && rawLast < extent) {
+      final frac = (delta / (extent - rawLast)).clamp(0.0, 1.0);
+      final catchUp = (rawLast - dampedLast) * frac;
+      if (catchUp > 0) next += catchUp;
     }
-    return next;
+    return next.clamp(0.0, extent);
   }
 
   Offset _applyOhosMouseDamping(Offset rawPos, Size viewSize) {
