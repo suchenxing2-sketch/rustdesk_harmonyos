@@ -30,6 +30,7 @@ import 'mobile/pages/home_page.dart';
 import 'mobile/pages/server_page.dart';
 import 'mobile/widgets/deploy_dialog.dart';
 import 'models/platform_model.dart';
+import 'utils/resk_config_sync.dart';
 
 /// Basic window and launch properties.
 int? kWindowId;
@@ -183,6 +184,9 @@ void runMobileApp() async {
   await Future.wait([gFFI.abModel.loadCache(), gFFI.groupModel.loadCache()]);
   gFFI.userModel.refreshCurrentUser();
   runApp(App());
+  if (isOhos) {
+    ReskConfigSync.instance.start();
+  }
   await initUniLinks();
 }
 
