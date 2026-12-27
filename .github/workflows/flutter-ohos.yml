@@ -238,6 +238,18 @@ jobs:
           test -s "$packaged"
           file "$packaged"
 
+      # Resk config sync: offline unit/widget tests merged with the three Dart files.
+      # resk_config_sync.dart -> platform_model.dart -> lib/generated_bridge.dart, which
+      # only exists after the bridge step above. --no-pub reuses the Flutter-OH
+      # package_config resolved by build-ohos-port-core.sh (whose EXIT trap restored the
+      # committed pubspec.yaml), so no second pub resolution happens here.
+      - name: Run Resk config sync Dart tests
+        shell: bash
+        working-directory: flutter
+        run: |
+          test -s lib/generated_bridge.dart
+          flutter test --no-pub test/resk_config_sync_test.dart --timeout 60s
+
       - name: Check ArkTS (non-Flutter) OHOS core compatibility
         shell: bash
         env:
