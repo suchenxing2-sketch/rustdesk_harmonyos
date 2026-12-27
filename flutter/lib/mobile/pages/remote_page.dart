@@ -907,15 +907,30 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       },
                     ),
                   ]),
-          Obx(() => IconButton(
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              // Fit the remote screen back into the viewport and center it:
+              // recovers from pinch-zoom and panning in one tap.
+              IconButton(
                 color: Colors.white,
-                icon: Icon(Icons.expand_more),
-                onPressed: gFFI.ffiModel.waitForFirstImage.isTrue
-                    ? null
-                    : () {
-                        setState(() => _showBar = !_showBar);
-                      },
-              )),
+                tooltip: translate('Fit screen'),
+                icon: Icon(Icons.fit_screen),
+                onPressed: () {
+                  gFFI.canvasModel.resetToFit();
+                },
+              ),
+              Obx(() => IconButton(
+                    color: Colors.white,
+                    icon: Icon(Icons.expand_more),
+                    onPressed: gFFI.ffiModel.waitForFirstImage.isTrue
+                        ? null
+                        : () {
+                            setState(() => _showBar = !_showBar);
+                          },
+                  )),
+            ],
+          ),
         ],
       ),
     );

@@ -2853,6 +2853,10 @@ class CanvasModel with ChangeNotifier {
 
   // For reset canvas to the last view style
   reset() {
+    if (isMobile) {
+      resetToFit();
+      return;
+    }
     _scale = _lastViewStyle.scale;
     _devicePixelRatio = ui.window.devicePixelRatio;
     if (kIgnoreDpi && _lastViewStyle.style == kRemoteViewStyleOriginal) {
@@ -2861,6 +2865,46 @@ class CanvasModel with ChangeNotifier {
     _resetCanvasOffset(getDisplayWidth(), getDisplayHeight());
     bind.sessionSetViewStyle(sessionId: sessionId, value: _lastViewStyle.style);
     notifyListeners();
+  }
+
+  // Mobile only: restore the canvas to fit the screen (adaptive) and center it.
+  // Unlike the old `reset()`, this also recovers from pinch-zoom and panning, and
+  // it always uses the adaptive scale so the remote screen fills the viewport as
+  // much as possible. Used by the "Fit screen" button and "Reset canvas" action.
+  Future<void> resetToFit() async {
+    updateSize();
+    final displayWidth = getDisplayWidth();
+    final displayHeight = getDisplayHeight();
+    if (size.width <= 0 ||
+        size.height <= 0 ||
+        displayWidth <= 0 ||
+        displayHeight <= 0) {
+      return;
+    }
+    final viewStyle = ViewStyle(
+      style: kRemoteViewStyleAdaptive,
+      width: size.width,
+      height: size.height,
+      displayWidth: displayWidth,
+      displayHeight: displayHeight,
+    );
+    _lastViewStyle = viewStyle;
+    _scale = viewStyle.scale;
+    _devicePixelRatio = ui.window.devicePixelRatio;
+    _resetScroll();
+    _resetCanvasOffset(displayWidth, displayHeight);
+    isMobileCanvasChanged = true;
+    final overflow = _x < 0 || _y < 0;
+    if (_imageOverflow.value != overflow) {
+      _imageOverflow.value = overflow;
+    }
+    notifyListeners();
+    try {
+      await bind.sessionSetViewStyle(
+          sessionId: sessionId, value: kRemoteViewStyleAdaptive);
+    } catch (e) {
+      debugPrint('resetToFit: failed to set view style: $e');
+    }
   }
 
   clear() {

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -58,6 +59,11 @@ bool isSpecialHoldDragActive = false;
 // Cache the last focal point to calculate deltas in special hold-drag mode.
 Offset _lastSpecialHoldDragFocalPoint = Offset.zero;
 
+// Mobile touch mode: a single-finger vertical swipe scrolls the remote screen
+// with the mouse wheel (like scrolling on a phone). A mostly horizontal swipe
+// keeps the old behaviour (mouse drag) so dragging/selecting is still possible.
+enum _OneFingerSwipeMode { none, undecided, scroll, drag }
+
 class RawTouchGestureDetectorRegion extends StatefulWidget {
   final Widget child;
   final FFI ffi;
@@ -81,6 +87,8 @@ class RawTouchGestureDetectorRegion extends StatefulWidget {
 ///   OneFingerPan -> start/end -> left down start/end
 ///   onDoubleTapDown -> move to
 ///   onLongPressDown => move to
+///   (mobile, desktop peer) OneFinger vertical swipe -> mouse wheel scroll,
+///     horizontal swipe -> left drag
 ///
 /// mouseMode only:
 ///   DoubleFiner -> right click
@@ -92,6 +100,23 @@ class _RawTouchGestureDetectorRegionState
   int _cacheLongPressPositionTs = 0;
   double _mouseScrollIntegral = 0; // mouse scroll speed controller
   double _scale = 1;
+
+  // One-finger swipe-to-scroll tuning (logical pixels / seconds).
+  // Finger travel per wheel notch; smaller = faster scrolling.
+  static const double _kSwipeScrollPixelsPerNotch = 10.0;
+  // Movement needed before deciding between scroll and drag.
+  static const double _kSwipeDecisionSlop = 12.0;
+  // Fling (inertia) after lifting the finger.
+  static const double _kSwipeFlingMinVelocity = 250.0;
+  static const double _kSwipeFlingStopVelocity = 60.0;
+  static const double _kSwipeFlingDecayPerSecond = 5.0;
+  static const Duration _kSwipeFlingInterval = Duration(milliseconds: 16);
+
+  _OneFingerSwipeMode _oneFingerSwipeMode = _OneFingerSwipeMode.none;
+  Offset _oneFingerSwipeStart = Offset.zero;
+  Timer? _swipeFlingTimer;
+  double _swipeFlingVelocity = 0; // logical px/s along y
+  int _swipeFlingLastMs = 0;
 
   // Workaround tap down event when two fingers are used to scale(mobile)
   TapDownDetails? _lastTapDownDetails;
@@ -116,6 +141,80 @@ class _RawTouchGestureDetectorRegionState
   bool get handleTouch => (isDesktop || isWebDesktop) || ffiModel.touchMode;
   SessionID get sessionId => ffi.sessionId;
   bool get canvasLocked => isMobile && ffi.canvasModel.locked;
+  // Mobile touch mode with a desktop peer: one-finger swipe scrolls.
+  bool get _singleFingerScrollEnabled =>
+      isMobile && ffiModel.touchMode && !ffiModel.isPeerMobile;
+
+  @override
+  void dispose() {
+    _stopSwipeFling();
+    super.dispose();
+  }
+
+  void _stopSwipeFling() {
+    _swipeFlingTimer?.cancel();
+    _swipeFlingTimer = null;
+    _swipeFlingVelocity = 0;
+  }
+
+  // Convert finger travel (logical px along y) into wheel notches.
+  // Positive dy (finger moves down) scrolls the content down, like a phone.
+  void _emitWheelForDelta(double dy) {
+    if (dy == 0) return;
+    _mouseScrollIntegral += dy / _kSwipeScrollPixelsPerNotch;
+    while (_mouseScrollIntegral >= 1) {
+      _mouseScrollIntegral -= 1;
+      inputModel.scroll(1);
+    }
+    while (_mouseScrollIntegral <= -1) {
+      _mouseScrollIntegral += 1;
+      inputModel.scroll(-1);
+    }
+  }
+
+  void _startSwipeFling(double velocity) {
+    _stopSwipeFling();
+    if (velocity.abs() < _kSwipeFlingMinVelocity) return;
+    _swipeFlingVelocity = velocity;
+    _swipeFlingLastMs = DateTime.now().millisecondsSinceEpoch;
+    _swipeFlingTimer = Timer.periodic(_kSwipeFlingInterval, (timer) {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final dt = (now - _swipeFlingLastMs) / 1000.0;
+      _swipeFlingLastMs = now;
+      if (dt <= 0) return;
+      _swipeFlingVelocity *= exp(-_kSwipeFlingDecayPerSecond * dt);
+      if (_swipeFlingVelocity.abs() < _kSwipeFlingStopVelocity) {
+        _stopSwipeFling();
+        return;
+      }
+      _emitWheelForDelta(_swipeFlingVelocity * dt);
+    });
+  }
+
+  // Decide on the first real movement whether the swipe scrolls or drags.
+  _OneFingerSwipeMode _resolveOneFingerSwipe(DragUpdateDetails d) {
+    final total = d.localPosition - _oneFingerSwipeStart;
+    if (total.distance < _kSwipeDecisionSlop) {
+      return _OneFingerSwipeMode.undecided;
+    }
+    if (total.dy.abs() >= total.dx.abs()) {
+      _oneFingerSwipeMode = _OneFingerSwipeMode.scroll;
+      _mouseScrollIntegral = 0;
+    } else {
+      _oneFingerSwipeMode = _OneFingerSwipeMode.drag;
+      _startTouchModeDrag(d.localPosition);
+    }
+    return _oneFingerSwipeMode;
+  }
+
+  Future<void> _startTouchModeDrag(Offset pos) async {
+    // Move first: the local cursor position is updated synchronously so the
+    // following pan updates continue from the finger, not from the old spot.
+    await ffi.cursorModel.move(pos.dx, pos.dy);
+    if (!inputModel.relativeMouseMode.value) {
+      await inputModel.sendMouse('down', MouseButtons.left);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -138,6 +237,7 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onTapDown(TapDownDetails d) async {
+    _stopSwipeFling();
     lastDeviceKind = d.kind;
     _lastTapDownGlobalPosition = d.globalPosition;
     if (isNotTouchBasedDevice()) {
@@ -359,7 +459,28 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
+    _oneFingerSwipeMode = _OneFingerSwipeMode.none;
+    _stopSwipeFling();
     if (handleTouch) {
+      if (_singleFingerScrollEnabled) {
+        // Mobile touch mode: scroll with a vertical swipe, drag with a
+        // horizontal one. Decided on the first update, no button pressed yet.
+        final startPos = lastTapDownDetails?.localPosition ?? d.localPosition;
+        if (ffi.cursorModel.shouldBlock(startPos.dx, startPos.dy)) {
+          return;
+        }
+        if (!ffi.cursorModel.isInRemoteRect(startPos)) {
+          return;
+        }
+        _oneFingerSwipeStart = startPos;
+        _mouseScrollIntegral = 0;
+        _touchModePanStarted = true;
+        _oneFingerSwipeMode = _OneFingerSwipeMode.undecided;
+        // Put the remote cursor under the finger so the wheel scrolls the
+        // window under the finger.
+        ffi.cursorModel.move(startPos.dx, startPos.dy);
+        return;
+      }
       if (lastTapDownDetails != null) {
         await ffi.cursorModel.move(lastTapDownDetails.localPosition.dx,
             lastTapDownDetails.localPosition.dy);
@@ -408,6 +529,17 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
+    if (_oneFingerSwipeMode == _OneFingerSwipeMode.undecided) {
+      final mode = _resolveOneFingerSwipe(d);
+      if (mode == _OneFingerSwipeMode.scroll) {
+        _emitWheelForDelta(d.delta.dy);
+      }
+      return;
+    }
+    if (_oneFingerSwipeMode == _OneFingerSwipeMode.scroll) {
+      _emitWheelForDelta(d.delta.dy);
+      return;
+    }
     if (ffi.cursorModel.shouldBlock(d.localPosition.dx, d.localPosition.dy)) {
       return;
     }
@@ -423,6 +555,8 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onOneFingerPanEnd(DragEndDetails d) async {
+    final swipeMode = _oneFingerSwipeMode;
+    _oneFingerSwipeMode = _OneFingerSwipeMode.none;
     _touchModePanStarted = false;
     if (isNotTouchBasedDevice()) {
       return;
@@ -430,7 +564,16 @@ class _RawTouchGestureDetectorRegionState
     if (isDesktop || isWebDesktop) {
       ffi.cursorModel.clearRemoteWindowCoords();
     }
+    if (swipeMode == _OneFingerSwipeMode.scroll) {
+      // Keep scrolling for a while after the finger lifts, like a phone fling.
+      _startSwipeFling(d.velocity.pixelsPerSecond.dy);
+      return;
+    }
     if (handleTouch) {
+      // A swipe that ended before it was classified never pressed a button.
+      if (swipeMode == _OneFingerSwipeMode.undecided) {
+        return;
+      }
       // In relative mouse mode, skip mouse up - matches the skipped mouse down in onOneFingerPanStart
       if (!inputModel.relativeMouseMode.value) {
         await inputModel.sendMouse('up', MouseButtons.left);
@@ -443,12 +586,20 @@ class _RawTouchGestureDetectorRegionState
   // stuck in the "started" state and cause issues such as the Magic Mouse
   // double-click problem on iPad with magic mouse.
   onOneFingerPanCancel() {
+    _oneFingerSwipeMode = _OneFingerSwipeMode.none;
     _touchModePanStarted = false;
   }
 
   // scale + pan event
   onTwoFingerScaleStart(ScaleStartDetails d) {
+    _stopSwipeFling();
     _lastTapDownDetails = null;
+    // A second finger takes over: drop a pending one-finger swipe. An active
+    // drag keeps its button down; onTwoFingerScaleEnd releases it.
+    if (_oneFingerSwipeMode != _OneFingerSwipeMode.drag) {
+      _oneFingerSwipeMode = _OneFingerSwipeMode.none;
+      _touchModePanStarted = false;
+    }
     if (isNotTouchBasedDevice()) {
       return;
     }
@@ -508,6 +659,8 @@ class _RawTouchGestureDetectorRegionState
     } else {
       // mobile
       _scale = 1;
+      _oneFingerSwipeMode = _OneFingerSwipeMode.none;
+      _touchModePanStarted = false;
       // No idea why we need to set the view style to "" here.
       // bind.sessionSetViewStyle(sessionId: sessionId, value: "");
     }
