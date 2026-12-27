@@ -101,6 +101,8 @@ mod audio_playback;
 mod audio_playback_recovery;
 #[cfg(target_env = "ohos")]
 mod ohos_audio_player;
+#[cfg(target_env = "ohos")]
+mod resk_relay;
 #[cfg(all(test, not(target_os = "linux")))]
 #[path = "client/tests/audio_state_tests.rs"]
 mod audio_state_tests;
@@ -1865,6 +1867,14 @@ impl Client {
         crate::common::check_relay_uuid(&uuid)?;
         // The proxy's address family does not constrain the relay target.
         let relay_server = check_port(relay_server, RELAY_PORT);
+        #[cfg(target_env = "ohos")]
+        let relay_server = match resk_relay::dial_endpoint(&relay_server) {
+            Some(endpoint) => {
+                log::info!("Resk: using configured WSS relay for native peer");
+                endpoint
+            }
+            None => relay_server,
+        };
         let use_ws_proxy = Config::is_proxy() && is_ws_endpoint(&check_ws(&relay_server));
         let mut conn = connect_tcp(
             ipv4_to_ipv6(relay_server, ipv4 || use_ws_proxy),

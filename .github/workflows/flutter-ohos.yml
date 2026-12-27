@@ -157,6 +157,12 @@ jobs:
           targets: aarch64-unknown-linux-ohos
           components: ''
 
+      - name: Check Resk relay routing
+        shell: bash
+        run: |
+          rustc --edition=2021 --test src/client/resk_relay.rs -o "$RUNNER_TEMP/resk-relay-tests"
+          "$RUNNER_TEMP/resk-relay-tests"
+
       - name: Cache Rust build
         uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
         with:
