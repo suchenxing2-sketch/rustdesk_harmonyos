@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "revision": 37,
-  "updated_at": "2026-12-27T23:10:35",
-  "mode": "local",
-  "id_server": "59.66.154.249",
-  "relay_server": "59.66.154.249",
-  "api_server": "",
+  "revision": 38,
+  "updated_at": "2026-12-27T23:52:29",
+  "mode": "cloud",
+  "id_server": "sandy-stretch-lancaster-liabilities.trycloudflare.com",
+  "relay_server": "moment-workplace-charging-settings.trycloudflare.com",
+  "api_server": "https://sandy-stretch-lancaster-liabilities.trycloudflare.com",
   "key": "HvN715xiexhiovdUWp77F1RNi4Y6JZwY0hV9xZzlgqs=",
-  "websocket": false
+  "websocket": true
 }
