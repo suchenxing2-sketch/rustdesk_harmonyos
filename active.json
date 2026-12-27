@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "revision": 41,
-  "updated_at": "2026-12-28T00:05:30",
-  "mode": "local",
-  "id_server": "59.66.154.249",
-  "relay_server": "59.66.154.249",
+  "revision": 42,
+  "updated_at": "2026-12-28T07:34:36",
+  "mode": "cloud",
+  "id_server": "192.0.2.10",
+  "relay_server": "192.0.2.10",
   "api_server": "",
-  "key": "HvN715xiexhiovdUWp77F1RNi4Y6JZwY0hV9xZzlgqs=",
+  "key": "RkFLRS1URVNUQUtFWS0wMDAx",
   "websocket": false
 }
