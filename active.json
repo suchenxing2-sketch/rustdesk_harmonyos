@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "revision": 34,
+  "updated_at": "2026-12-27T20:03:00",
+  "mode": "cloud",
+  "id_server": "budget-archived-incredible-monroe.trycloudflare.com",
+  "relay_server": "ons-islamic-extraction-oclc.trycloudflare.com",
+  "api_server": "https://budget-archived-incredible-monroe.trycloudflare.com",
+  "key": "HvN715xiexhiovdUWp77F1RNi4Y6JZwY0hV9xZzlgqs=",
+  "websocket": true
+}
