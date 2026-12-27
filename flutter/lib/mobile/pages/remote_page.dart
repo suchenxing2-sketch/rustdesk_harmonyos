@@ -96,6 +96,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   bool _showGestureHelp = false;
   bool _ohosPointerHidden = false;
   bool _ohosMouseInside = false;
+  bool _ohosDragSelectMode = false;
   String _value = '';
   Orientation? _currentOrientation;
   Size? _lastOhosWindowSize;
@@ -786,6 +787,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                   : RawTouchGestureDetectorRegion(
                       child: getBodyForMobile(),
                       ffi: gFFI,
+                      ohosDragSelectMode: _ohosDragSelectMode,
                     )),
             );
           });
@@ -1040,6 +1042,28 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                           : Icons.mouse),
                                   onPressed: () => setState(
                                       () => _showGestureHelp = !_showGestureHelp),
+                                ),
+                              if (isOhos && !inputModel.isPhysicalMouse.value)
+                                IconButton(
+                                  tooltip: _ohosDragSelectMode
+                                      ? '框选拖拽（点击切回单指滚动）'
+                                      : '单指滚动（点击切为框选拖拽）',
+                                  color: _ohosDragSelectMode
+                                      ? Colors.amberAccent
+                                      : Colors.white70,
+                                  icon: Icon(_ohosDragSelectMode
+                                      ? Icons.highlight_alt
+                                      : Icons.swipe_vertical),
+                                  onPressed: () {
+                                    setState(() {
+                                      _ohosDragSelectMode =
+                                          !_ohosDragSelectMode;
+                                    });
+                                    _overlayRevision.value++;
+                                    showToast(_ohosDragSelectMode
+                                        ? '已切换为：单指框选拖拽'
+                                        : '已切换为：单指滑动滚轮');
+                                  },
                                 ),
                             ]) +
                   (isWeb

@@ -69,6 +69,9 @@ class RawTouchGestureDetectorRegion extends StatefulWidget {
   final Widget child;
   final FFI ffi;
   final bool isCamera;
+  /// When true on HarmonyOS, single-finger swipe sends left-button drag
+  /// (desktop box-select) instead of scroll wheel.
+  final bool ohosDragSelectMode;
   late final InputModel inputModel = ffi.inputModel;
   late final FfiModel ffiModel = ffi.ffiModel;
 
@@ -76,6 +79,7 @@ class RawTouchGestureDetectorRegion extends StatefulWidget {
     required this.child,
     required this.ffi,
     this.isCamera = false,
+    this.ohosDragSelectMode = false,
   });
 
   @override
@@ -148,11 +152,14 @@ class _RawTouchGestureDetectorRegionState
   bool get handleTouch => (isDesktop || isWebDesktop) || ffiModel.touchMode;
   SessionID get sessionId => ffi.sessionId;
   bool get canvasLocked => isMobile && ffi.canvasModel.locked;
-  // Mobile touch mode with a desktop peer: one-finger swipe scrolls.
-  // On HarmonyOS, single-finger swipe sends left-button drag so users can
-  // rubber-band select files on the desktop like a mouse (3-finger scrolls).
+  // Mobile touch mode with a desktop peer: one-finger swipe scrolls by default.
+  // On HarmonyOS, users can toggle drag-select mode to send left-button drag
+  // (desktop rubber-band box selection) instead of scrolling.
   bool get _singleFingerScrollEnabled =>
-      isMobile && !isOhos && ffiModel.touchMode && !ffiModel.isPeerMobile;
+      isMobile &&
+      !(isOhos && widget.ohosDragSelectMode) &&
+      ffiModel.touchMode &&
+      !ffiModel.isPeerMobile;
 
   @override
   void dispose() {
