@@ -458,6 +458,11 @@ class InputModel {
 
   // mouse
   final isPhysicalMouse = false.obs;
+  // In-app damping for Bluetooth mouse on HarmonyOS (leaves system pointer speed unchanged).
+  static const double _kOhosMouseDamping = 0.7;
+  static const double _kOhosMouseEdgeMargin = 200.0;
+  Offset? _ohosRawMouseLast;
+  Offset? _ohosDampedMousePos;
   int _lastButtons = 0;
   int _pressedMouseButtons = 0;
   Offset lastMousePos = Offset.zero;
@@ -1470,6 +1475,7 @@ class InputModel {
     // Fix status
     if (!enter) {
       resetModifiers();
+      _resetOhosMouseDamping();
     }
     _relativeMouse.onEnterOrLeaveImage(enter);
     _flingTimer?.cancel();
@@ -1858,6 +1864,7 @@ class InputModel {
       }
       if (isPhysicalMouse.value) {
         isPhysicalMouse.value = false;
+        _resetOhosMouseDamping();
       }
     }
     if (isPhysicalMouse.value) {
@@ -1934,6 +1941,49 @@ class InputModel {
   ///
   /// Desktop and web desktop continue to use the global position directly
   /// because their pointer mapping is window-based.
+  void _resetOhosMouseDamping() {
+    _ohosRawMouseLast = null;
+    _ohosDampedMousePos = null;
+  }
+
+  double _dampOhosMouseAxis(
+      double raw, double rawLast, double dampedLast, double extent) {
+    final delta = raw - rawLast;
+    if (delta == 0.0) return dampedLast;
+    var next = dampedLast + delta * _kOhosMouseDamping;
+    if (extent > 0) {
+      // Smoothly converge to the exact edge so the remote cursor can always
+      // reach the Windows taskbar, Start button, scrollbars, and close buttons.
+      final margin = min(_kOhosMouseEdgeMargin, extent * 0.25);
+      if (delta < 0 && raw < margin) {
+        final t = (1.0 - (raw / margin)).clamp(0.0, 1.0);
+        next = ui.lerpDouble(next, raw, t * t)!;
+      } else if (delta > 0 && raw > extent - margin) {
+        final t = (1.0 - ((extent - raw) / margin)).clamp(0.0, 1.0);
+        next = ui.lerpDouble(next, raw, t * t)!;
+      }
+      next = next.clamp(0.0, extent);
+    }
+    return next;
+  }
+
+  Offset _applyOhosMouseDamping(Offset rawPos, Size viewSize) {
+    final rawLast = _ohosRawMouseLast;
+    final dampedLast = _ohosDampedMousePos;
+    if (rawLast == null || dampedLast == null) {
+      _ohosRawMouseLast = rawPos;
+      _ohosDampedMousePos = rawPos;
+      return rawPos;
+    }
+    final next = Offset(
+      _dampOhosMouseAxis(rawPos.dx, rawLast.dx, dampedLast.dx, viewSize.width),
+      _dampOhosMouseAxis(rawPos.dy, rawLast.dy, dampedLast.dy, viewSize.height),
+    );
+    _ohosRawMouseLast = rawPos;
+    _ohosDampedMousePos = next;
+    return next;
+  }
+
   Offset _pointerPositionForRemoteCanvas(PointerEvent event) {
     if (isDesktop || isWebDesktop) {
       return event.position;
@@ -1941,10 +1991,18 @@ class InputModel {
     final mediaData = MediaQueryData.fromView(
         WidgetsBinding.instance.platformDispatcher.views.first);
     final adjustY = parent.target?.canvasModel.getAdjustY() ?? 0.0;
-    return Offset(
+    final rawPos = Offset(
       event.localPosition.dx - mediaData.padding.left,
       event.localPosition.dy - mediaData.padding.top - adjustY,
     );
+    if (isOhos && event.kind == ui.PointerDeviceKind.mouse) {
+      final usableSize = Size(
+        max(0.0, mediaData.size.width - mediaData.padding.horizontal),
+        max(0.0, mediaData.size.height - mediaData.padding.vertical - adjustY),
+      );
+      return _applyOhosMouseDamping(rawPos, usableSize);
+    }
+    return rawPos;
   }
 
   static Future<Rect?> fillRemoteCoordsAndGetCurFrame(
