@@ -593,6 +593,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   /// length-only diff answers with a single backspace.
   void _handleOhosSoftKeyboardInput(String newValue) {
     final diff = softKeyboardCommitDiff(_value, newValue);
+    debugPrint('ohosIme prev=<${_value}> cur=<$newValue> '
+        'bs=${diff.backspaces} text=<${diff.text}>');
     if (diff.backspaces == 0 && diff.text.isEmpty) {
       return;
     }
