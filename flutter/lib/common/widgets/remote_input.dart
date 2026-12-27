@@ -272,7 +272,6 @@ class _RawTouchGestureDetectorRegionState
         await inputModel.tapUp(MouseButtons.left);
         // Let the page decide whether the soft keyboard should follow this tap
         // (e.g. the tapped spot turned out to be a text field).
-        debugPrint('remoteTap cb=${ffiModel.onRemoteTap != null}');
         ffiModel.onRemoteTap?.call(d.localPosition);
       }
     }
