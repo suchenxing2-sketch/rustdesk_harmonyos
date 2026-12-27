@@ -102,15 +102,22 @@ class _RawTouchGestureDetectorRegionState
   double _scale = 1;
 
   // One-finger swipe-to-scroll tuning (logical pixels / seconds).
-  // Finger travel per wheel notch; smaller = faster scrolling.
-  static const double _kSwipeScrollPixelsPerNotch = 10.0;
+  // A wheel notch moves the remote content about 60 remote pixels. Converting
+  // that through the canvas scale (logical pixels per remote pixel) makes the
+  // content follow the finger about 1:1, the way scrolling feels on the pad.
+  static const double _kRemotePixelsPerWheelNotch = 60.0;
   // Movement needed before deciding between scroll and drag.
   static const double _kSwipeDecisionSlop = 12.0;
-  // Fling (inertia) after lifting the finger.
-  static const double _kSwipeFlingMinVelocity = 250.0;
-  static const double _kSwipeFlingStopVelocity = 60.0;
-  static const double _kSwipeFlingDecayPerSecond = 5.0;
+  // Fling (inertia) after lifting the finger: kept short and capped so a quick
+  // swipe glides a little instead of throwing the page far away.
+  static const double _kSwipeFlingMinVelocity = 400.0;
+  static const double _kSwipeFlingMaxVelocity = 2000.0;
+  static const double _kSwipeFlingStopVelocity = 80.0;
+  static const double _kSwipeFlingDecayPerSecond = 8.0;
   static const Duration _kSwipeFlingInterval = Duration(milliseconds: 16);
+
+  double get _swipePixelsPerNotch =>
+      (_kRemotePixelsPerWheelNotch * ffi.canvasModel.scale).clamp(8.0, 200.0);
 
   _OneFingerSwipeMode _oneFingerSwipeMode = _OneFingerSwipeMode.none;
   Offset _oneFingerSwipeStart = Offset.zero;
@@ -161,7 +168,7 @@ class _RawTouchGestureDetectorRegionState
   // Positive dy (finger moves down) scrolls the content down, like a phone.
   void _emitWheelForDelta(double dy) {
     if (dy == 0) return;
-    _mouseScrollIntegral += dy / _kSwipeScrollPixelsPerNotch;
+    _mouseScrollIntegral += dy / _swipePixelsPerNotch;
     while (_mouseScrollIntegral >= 1) {
       _mouseScrollIntegral -= 1;
       inputModel.scroll(1);
@@ -175,7 +182,8 @@ class _RawTouchGestureDetectorRegionState
   void _startSwipeFling(double velocity) {
     _stopSwipeFling();
     if (velocity.abs() < _kSwipeFlingMinVelocity) return;
-    _swipeFlingVelocity = velocity;
+    _swipeFlingVelocity =
+        velocity.clamp(-_kSwipeFlingMaxVelocity, _kSwipeFlingMaxVelocity);
     _swipeFlingLastMs = DateTime.now().millisecondsSinceEpoch;
     _swipeFlingTimer = Timer.periodic(_kSwipeFlingInterval, (timer) {
       final now = DateTime.now().millisecondsSinceEpoch;
