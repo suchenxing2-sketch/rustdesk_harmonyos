@@ -865,9 +865,10 @@ void main() {
         'relay-server=$fakeNewRelay',
         'api-server=$fakeNewApi',
         'allow-websocket=Y',
-        'api-server=',
-        'relay-server=$fakeOldRelay',
+        // Restore key and relay before the API write restarts registration.
         'key=$fakeOldKey',
+        'relay-server=$fakeOldRelay',
+        'api-server=',
       ]);
       expect(platform.options, oldLocalOptions());
       expect(platform.localOptions[kReskSyncAppliedOption], isNull);

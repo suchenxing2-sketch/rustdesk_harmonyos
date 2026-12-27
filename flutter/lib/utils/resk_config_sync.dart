@@ -140,7 +140,7 @@ class ReskConfigSync with WidgetsBindingObserver {
         platform: platform,
         fetchText: fetchText,
         isOhosProvider: isOhosProvider ?? () => true,
-        onApiServerChanged: onApiServerChanged,
+        onApiServerChanged: onApiServerChanged ?? (_) async {},
         hasActiveSessionProvider: hasActiveSessionProvider ?? () => false,
       );
 
