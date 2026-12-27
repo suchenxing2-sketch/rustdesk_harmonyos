@@ -163,6 +163,15 @@ class FfiModel with ChangeNotifier {
 
   bool get touchMode => _touchMode;
 
+  /// HarmonyOS controllers always operate like a phone: touch mode is the
+  /// only input model, the mouse / virtual-mouse mode is not offered.
+  bool get touchOnlyMode => isOhos;
+
+  /// Called after a single-finger tap was delivered in touch mode, with the
+  /// tapped position in local coordinates. Used to bring up the soft keyboard
+  /// when the tapped spot is a text field.
+  void Function(Offset localPos)? onRemoteTap;
+
   bool get isPeerAndroid => _pi.platform == kPeerPlatformAndroid;
   bool get isPeerMobile => isPeerAndroid;
 
@@ -214,7 +223,7 @@ class FfiModel with ChangeNotifier {
   }
 
   toggleTouchMode() {
-    if (!isPeerAndroid) {
+    if (!isPeerAndroid && !touchOnlyMode) {
       _touchMode = !_touchMode;
       notifyListeners();
     }
@@ -1413,7 +1422,7 @@ class FfiModel with ChangeNotifier {
     }
 
     final connType = parent.target?.connType;
-    if (isPeerAndroid) {
+    if (isPeerAndroid || touchOnlyMode) {
       _touchMode = true;
     } else {
       // `kOptionTouchMode` is originally peer option, but it is moved to local option later.
@@ -3248,6 +3257,17 @@ class CursorModel with ChangeNotifier {
   // int.parse(evt['id']) may cause FormatException
   // So we use String here.
   String _id = "-1";
+  // Whether each shape id looks like a text (I-beam) cursor.
+  final _textCursorMap = <String, bool>{};
+  bool _isTextCursor = false;
+  String? _lastNotifiedShapeId;
+  /// Bumped whenever the shape in use changes (not on position updates), so
+  /// listeners can react to a new cursor shape right away.
+  final textCursorVersion = ValueNotifier<int>(0);
+
+  /// Whether the remote cursor currently over the pointer is a text cursor,
+  /// i.e. the pointer is on something text can be typed into.
+  bool get isTextCursor => _isTextCursor;
   double _hotx = 0;
   double _hoty = 0;
   double _displayOriginX = 0;
@@ -3675,6 +3695,7 @@ class CursorModel with ChangeNotifier {
       int height, Uint8List rgba) async {
     final generation = _generation;
     if (_unavailable == id) _unavailable = null;
+    _textCursorMap[id] = looksLikeTextCursor(rgba, width, height);
     final hotx = hotxInt.toDouble();
     final hoty = hotyInt.toDouble();
     final image = await img.decodeImageFromPixels(
@@ -3919,6 +3940,7 @@ class CursorModel with ChangeNotifier {
 
   bool _updateCurData() {
     final previous = _cache;
+    _isTextCursor = _textCursorMap[_id] ?? false;
     final cache = _cacheMap[_id];
     // A shape not decoded yet leaves the one shown before in place until it is; one the core
     // cannot give leaves none, so the default cursor shows, as for a shape never sent.
@@ -3942,7 +3964,80 @@ class CursorModel with ChangeNotifier {
     } catch (e) {
       debugPrint('WARNING: updateCursorId $_id, without notifyListeners(). $e');
     }
+    if (_lastNotifiedShapeId != _id) {
+      _lastNotifiedShapeId = _id;
+      textCursorVersion.value++;
+    }
     return tmp != null || cache != null;
+  }
+
+  /// Recognises a text (I-beam) cursor from its RGBA bitmap, without relying
+  /// on cursor ids, which are numeric handles on most peers.
+  ///
+  /// An I-beam is a tall, narrow shape with a vertical stem spanning its full
+  /// height and serifs (wide top/bottom rows); a plain thin bar also counts.
+  /// Arrows, hands, resize arrows and crosses do not match.
+  static bool looksLikeTextCursor(Uint8List rgba, int width, int height) {
+    if (width <= 0 || height <= 0 || rgba.length < width * height * 4) {
+      return false;
+    }
+    bool opaque(int x, int y) => rgba[(y * width + x) * 4 + 3] > 32;
+
+    var x0 = width, y0 = height, x1 = -1, y1 = -1;
+    for (var y = 0; y < height; y++) {
+      for (var x = 0; x < width; x++) {
+        if (opaque(x, y)) {
+          if (x < x0) x0 = x;
+          if (x > x1) x1 = x;
+          if (y < y0) y0 = y;
+          if (y > y1) y1 = y;
+        }
+      }
+    }
+    if (x1 < x0) return false;
+    final bw = x1 - x0 + 1;
+    final bh = y1 - y0 + 1;
+    if (bh < 9 || bw > bh * 0.75) return false;
+
+    // A vertical stem: one of the central columns is opaque over (nearly) the
+    // whole height.
+    final centerX = (x0 + x1) ~/ 2;
+    var hasStem = false;
+    for (var dx = -1; dx <= 1 && !hasStem; dx++) {
+      final x = centerX + dx;
+      if (x < x0 || x > x1) continue;
+      var run = 0;
+      for (var y = y0; y <= y1; y++) {
+        if (opaque(x, y)) run++;
+      }
+      if (run >= (bh * 0.85).ceil()) hasStem = true;
+    }
+    if (!hasStem) return false;
+
+    // The middle part is just the stem: no horizontal bar through the middle
+    // (which distinguishes it from a crosshair).
+    var midOpaque = 0, midRows = 0;
+    final midStart = y0 + (bh * 0.35).floor();
+    final midEnd = y0 + (bh * 0.65).ceil();
+    for (var y = midStart; y <= midEnd && y <= y1; y++) {
+      var count = 0;
+      for (var x = x0; x <= x1; x++) {
+        if (opaque(x, y)) count++;
+      }
+      midOpaque += count;
+      midRows++;
+    }
+    if (midRows == 0 || midOpaque / midRows > bw * 0.5) return false;
+
+    // Serifs at the top / bottom, or a very thin plain bar.
+    var topCount = 0, bottomCount = 0;
+    for (var x = x0; x <= x1; x++) {
+      if (opaque(x, y0)) topCount++;
+      if (opaque(x, y1)) bottomCount++;
+    }
+    final hasSerif = topCount >= bw * 0.5 || bottomCount >= bw * 0.5;
+    final isThinBar = bw <= bh * 0.22;
+    return hasSerif || isThinBar;
   }
 
   updateCursorId(Map<String, dynamic> evt) {
@@ -4000,6 +4095,10 @@ class CursorModel with ChangeNotifier {
     _clearCache();
     _cache = null;
     _cacheMap.clear();
+    _textCursorMap.clear();
+    _isTextCursor = false;
+    _lastNotifiedShapeId = null;
+    textCursorVersion.value++;
     _nativeIds.clear();
     _awaitingNative.clear();
     _unavailable = null;

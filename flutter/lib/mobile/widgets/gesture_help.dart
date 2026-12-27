@@ -40,18 +40,23 @@ class GestureHelp extends StatefulWidget {
   GestureHelp(
       {Key? key,
       required this.touchMode,
+      this.touchOnly = false,
       required this.onTouchModeChange,
       required this.virtualMouseMode,
       this.inputModel})
       : super(key: key);
   final bool touchMode;
+
+  /// When true the controller is always in touch mode (HarmonyOS): the mouse
+  /// / virtual-mouse controls are not shown at all.
+  final bool touchOnly;
   final OnTouchModeChange onTouchModeChange;
   final VirtualMouseMode virtualMouseMode;
   final InputModel? inputModel;
 
   @override
   State<StatefulWidget> createState() =>
-      _GestureHelpState(touchMode, virtualMouseMode);
+      _GestureHelpState(touchMode || touchOnly, virtualMouseMode);
 }
 
 class _GestureHelpState extends State<GestureHelp> {
@@ -90,7 +95,8 @@ class _GestureHelpState extends State<GestureHelp> {
               mainAxisAlignment: MainAxisAlignment.center,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Center(
+                if (!widget.touchOnly)
+                  Center(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -298,9 +304,9 @@ class _GestureHelpState extends State<GestureHelp> {
                               translate("Mouse Wheel")),
                           GestureInfo(
                               width,
-                              GestureIcons.iconGestureFSwipeRight,
-                              translate("One-Finger Move"),
-                              translate("Mouse Drag")),
+                              GestureIcons.iconGestureFTap_,
+                              translate("Tap a text field"),
+                              translate("Show keyboard")),
                           GestureInfo(
                               width,
                               GestureIcons.iconGestureFDrag,

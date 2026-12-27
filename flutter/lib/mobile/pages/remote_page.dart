@@ -109,6 +109,15 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   final FocusNode _physicalFocusNode = FocusNode();
   var _showEdit = false; // use soft keyboard
 
+  // Phone-like text input (HarmonyOS): a finger tap on a text field brings the
+  // soft keyboard up, a tap elsewhere puts it away. A physical mouse or
+  // keyboard keeps the desktop way of working.
+  static const _kTapKeyboardDelay = Duration(milliseconds: 200);
+  static const _kPhysicalKeyboardWindow = Duration(minutes: 2);
+  Timer? _tapKeyboardTimer;
+  int _tapSeq = 0;
+  DateTime? _lastHardwareKeyAt;
+
   Worker? _waylandKeyboardGateWorker;
   bool _waylandKeyboardGateInitialized = false;
 
@@ -159,6 +168,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     }
     gFFI.chatModel
         .changeCurrentKey(MessageKey(widget.id, ChatModel.clientModeID));
+    gFFI.ffiModel.onRemoteTap = _onRemoteTap;
+    gFFI.cursorModel.textCursorVersion.addListener(_onTextCursorShapeChanged);
     _blockableOverlayState.applyFfi(gFFI);
     gFFI.imageModel.addCallbackOnFirstImage((String peerId) {
       gFFI.recordingModel
@@ -201,6 +212,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _tapKeyboardTimer?.cancel();
+    _tapKeyboardTimer = null;
+    gFFI.cursorModel.textCursorVersion
+        .removeListener(_onTextCursorShapeChanged);
+    if (gFFI.ffiModel.onRemoteTap == _onRemoteTap) {
+      gFFI.ffiModel.onRemoteTap = null;
+    }
     HardwareKeyboard.instance.removeHandler(_handleLocalKeyEvent);
     if (isOhos) {
       _mobileFocusNode.removeListener(_onOhosSoftKeyboardFocusChanged);
@@ -645,6 +663,64 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     });
   }
 
+  /// True while a physical (external / Bluetooth) keyboard was used recently.
+  bool get _externalKeyboardActive {
+    final at = _lastHardwareKeyAt;
+    return at != null &&
+        DateTime.now().difference(at) < _kPhysicalKeyboardWindow;
+  }
+
+  /// A finger tap reached the remote in touch mode. Bring the soft keyboard up
+  /// if the tapped spot is a text field, or put it away if it is not.
+  void _onRemoteTap(Offset localPos) {
+    if (!isOhos) return;
+    if (gFFI.ffiModel.viewOnly || !gFFI.ffiModel.keyboard) return;
+    if (!inputModel.keyboardInputAllowed) return;
+    // External mouse / keyboard: behave like a computer, no soft keyboard.
+    if (inputModel.isPhysicalMouse.value || _externalKeyboardActive) return;
+    final seq = ++_tapSeq;
+    _tapKeyboardTimer?.cancel();
+    // The remote reports the cursor shape at the tapped spot only after the
+    // pointer moved there, so give it a moment before deciding.
+    _tapKeyboardTimer = Timer(_kTapKeyboardDelay, () {
+      _evaluateTapForKeyboard(seq);
+    });
+  }
+
+  /// The remote cursor shape changed. If it became a text cursor while a tap
+  /// is still waiting for its verdict, open the keyboard right away.
+  void _onTextCursorShapeChanged() {
+    if (!isOhos) return;
+    final timer = _tapKeyboardTimer;
+    if (timer == null || !timer.isActive) return;
+    if (gFFI.cursorModel.isTextCursor && !_showEdit) {
+      _evaluateTapForKeyboard(_tapSeq);
+    }
+  }
+
+  void _evaluateTapForKeyboard(int seq) {
+    if (!mounted || seq != _tapSeq) return;
+    if (gFFI.cursorModel.isTextCursor) {
+      _tapKeyboardTimer?.cancel();
+      _tapKeyboardTimer = null;
+      if (!_showEdit) {
+        openKeyboard();
+      }
+    } else if (_showEdit) {
+      _closeSoftKeyboard();
+    }
+  }
+
+  void _closeSoftKeyboard() {
+    _tapKeyboardTimer?.cancel();
+    _tapKeyboardTimer = null;
+    if (!_showEdit) return;
+    setState(() => _showEdit = false);
+    gFFI.invokeMethod("enable_soft_keyboard", false);
+    _mobileFocusNode.unfocus();
+    _physicalFocusNode.requestFocus();
+  }
+
   Widget _bottomWidget() => _showGestureHelp
       ? getGestureHelp()
       : (_showBar && gFFI.ffiModel.pi.displays.isNotEmpty
@@ -797,8 +873,18 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     );
   }
 
-  bool _handleLocalKeyEvent(KeyEvent event) => handleMobileLocalKeyEvent(event,
-      remoteFocused: _physicalFocusNode.hasPrimaryFocus, inputModel: inputModel);
+  bool _handleLocalKeyEvent(KeyEvent event) {
+    // Remember that a physical keyboard is in use, so text-field taps do not
+    // bring up the soft keyboard while the user is typing on real keys. Key
+    // events that arrive while the soft keyboard is up are not counted: some
+    // input methods deliver their keys that way.
+    if (event is KeyDownEvent && !_showEdit) {
+      _lastHardwareKeyAt = DateTime.now();
+    }
+    return handleMobileLocalKeyEvent(event,
+        remoteFocused: _physicalFocusNode.hasPrimaryFocus,
+        inputModel: inputModel);
+  }
 
   Widget getRawPointerAndKeyBody(Widget child) {
     final ffiModel = Provider.of<FfiModel>(context);
@@ -871,9 +957,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                   'Y')
                                 IconButton(
                                   color: Colors.white,
-                                  icon: Icon(gFFI.ffiModel.touchMode
-                                      ? Icons.touch_app
-                                      : Icons.mouse),
+                                  icon: Icon(
+                                      gFFI.ffiModel.touchMode ||
+                                              gFFI.ffiModel.touchOnlyMode
+                                          ? Icons.touch_app
+                                          : Icons.mouse),
                                   onPressed: () => setState(
                                       () => _showGestureHelp = !_showGestureHelp),
                                 ),
@@ -956,7 +1044,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               showGestureHelp: _showGestureHelp);
         }),
         if (showCursorPaint) CursorPaint(widget.id),
-        if (gFFI.ffiModel.touchMode)
+        // HarmonyOS drops the virtual mouse: fingers operate like a phone and
+        // a physical mouse has its own pointer path.
+        if (gFFI.ffiModel.touchMode && !gFFI.ffiModel.touchOnlyMode)
           FloatingMouse(
             ffi: gFFI,
           ),
@@ -1011,7 +1101,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           ];
           // Holding a virtual button while another finger drags needs both pointers in the canvas
           // recognizers (isSpecialHoldDragActive), so these stay inside the gesture region.
-          if (!gFFI.ffiModel.touchMode) {
+          if (!gFFI.ffiModel.touchOnlyMode && !gFFI.ffiModel.touchMode) {
             paints.add(FloatingMouseWidgets(
               ffi: gFFI,
             ));
@@ -1202,8 +1292,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             controller: ScrollController(),
             padding: EdgeInsets.symmetric(vertical: 10),
             child: GestureHelp(
-              touchMode: gFFI.ffiModel.touchMode,
+              touchMode: gFFI.ffiModel.touchMode || gFFI.ffiModel.touchOnlyMode,
+              touchOnly: gFFI.ffiModel.touchOnlyMode,
               onTouchModeChange: (t) {
+                if (gFFI.ffiModel.touchOnlyMode) return;
                 gFFI.ffiModel.toggleTouchMode();
                 final v = gFFI.ffiModel.touchMode ? 'Y' : 'N';
                 bind.mainSetLocalOption(key: kOptionTouchMode, value: v);

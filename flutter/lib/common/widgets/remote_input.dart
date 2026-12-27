@@ -61,8 +61,9 @@ Offset _lastSpecialHoldDragFocalPoint = Offset.zero;
 
 // Mobile touch mode: a single-finger vertical swipe scrolls the remote screen
 // with the mouse wheel (like scrolling on a phone). A mostly horizontal swipe
-// keeps the old behaviour (mouse drag) so dragging/selecting is still possible.
-enum _OneFingerSwipeMode { none, undecided, scroll, drag }
+// is ignored: finger operation has no mouse-pointer drag any more. A physical
+// mouse keeps its own pointer path (see RawPointerMouseRegion).
+enum _OneFingerSwipeMode { none, undecided, scroll, ignored }
 
 class RawTouchGestureDetectorRegion extends StatefulWidget {
   final Widget child;
@@ -83,12 +84,11 @@ class RawTouchGestureDetectorRegion extends StatefulWidget {
 }
 
 /// touchMode only:
-///   LongPress -> right click
-///   OneFingerPan -> start/end -> left down start/end
-///   onDoubleTapDown -> move to
-///   onLongPressDown => move to
+///   Tap -> left click at the tapped spot
+///   LongPress -> right click at the pressed spot
 ///   (mobile, desktop peer) OneFinger vertical swipe -> mouse wheel scroll,
-///     horizontal swipe -> left drag
+///     horizontal swipe -> ignored (no pointer drag by finger)
+///   TwoFinger -> pan / zoom canvas
 ///
 /// mouseMode only:
 ///   DoubleFiner -> right click
@@ -191,7 +191,8 @@ class _RawTouchGestureDetectorRegionState
     });
   }
 
-  // Decide on the first real movement whether the swipe scrolls or drags.
+  // Decide on the first real movement whether the swipe scrolls (vertical)
+  // or is ignored (horizontal). No button is ever pressed by a finger drag.
   _OneFingerSwipeMode _resolveOneFingerSwipe(DragUpdateDetails d) {
     final total = d.localPosition - _oneFingerSwipeStart;
     if (total.distance < _kSwipeDecisionSlop) {
@@ -201,19 +202,9 @@ class _RawTouchGestureDetectorRegionState
       _oneFingerSwipeMode = _OneFingerSwipeMode.scroll;
       _mouseScrollIntegral = 0;
     } else {
-      _oneFingerSwipeMode = _OneFingerSwipeMode.drag;
-      _startTouchModeDrag(d.localPosition);
+      _oneFingerSwipeMode = _OneFingerSwipeMode.ignored;
     }
     return _oneFingerSwipeMode;
-  }
-
-  Future<void> _startTouchModeDrag(Offset pos) async {
-    // Move first: the local cursor position is updated synchronously so the
-    // following pan updates continue from the finger, not from the old spot.
-    await ffi.cursorModel.move(pos.dx, pos.dy);
-    if (!inputModel.relativeMouseMode.value) {
-      await inputModel.sendMouse('down', MouseButtons.left);
-    }
   }
 
   @override
@@ -271,6 +262,9 @@ class _RawTouchGestureDetectorRegionState
           await inputModel.tapDown(MouseButtons.left);
         }
         await inputModel.tapUp(MouseButtons.left);
+        // Let the page decide whether the soft keyboard should follow this tap
+        // (e.g. the tapped spot turned out to be a text field).
+        ffiModel.onRemoteTap?.call(d.localPosition);
       }
     }
   }
@@ -540,6 +534,9 @@ class _RawTouchGestureDetectorRegionState
       _emitWheelForDelta(d.delta.dy);
       return;
     }
+    if (_oneFingerSwipeMode == _OneFingerSwipeMode.ignored) {
+      return;
+    }
     if (ffi.cursorModel.shouldBlock(d.localPosition.dx, d.localPosition.dy)) {
       return;
     }
@@ -570,8 +567,10 @@ class _RawTouchGestureDetectorRegionState
       return;
     }
     if (handleTouch) {
-      // A swipe that ended before it was classified never pressed a button.
-      if (swipeMode == _OneFingerSwipeMode.undecided) {
+      // A swipe that was never classified, or was a horizontal swipe that
+      // finger operation ignores, never pressed a button.
+      if (swipeMode == _OneFingerSwipeMode.undecided ||
+          swipeMode == _OneFingerSwipeMode.ignored) {
         return;
       }
       // In relative mouse mode, skip mouse up - matches the skipped mouse down in onOneFingerPanStart
@@ -594,12 +593,9 @@ class _RawTouchGestureDetectorRegionState
   onTwoFingerScaleStart(ScaleStartDetails d) {
     _stopSwipeFling();
     _lastTapDownDetails = null;
-    // A second finger takes over: drop a pending one-finger swipe. An active
-    // drag keeps its button down; onTwoFingerScaleEnd releases it.
-    if (_oneFingerSwipeMode != _OneFingerSwipeMode.drag) {
-      _oneFingerSwipeMode = _OneFingerSwipeMode.none;
-      _touchModePanStarted = false;
-    }
+    // A second finger takes over: drop a pending one-finger swipe.
+    _oneFingerSwipeMode = _OneFingerSwipeMode.none;
+    _touchModePanStarted = false;
     if (isNotTouchBasedDevice()) {
       return;
     }
