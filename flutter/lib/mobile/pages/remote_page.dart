@@ -118,6 +118,18 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   int _tapSeq = 0;
   DateTime? _lastHardwareKeyAt;
 
+  // The OHOS remote body sits inside an Overlay whose entries are fixed at the
+  // first build, so setState alone never rebuilds it. Every setState bumps this
+  // notifier and the overlay body listens to it (the hidden soft-keyboard
+  // field is part of that body and has to appear for the keyboard to come up).
+  final ValueNotifier<int> _overlayRevision = ValueNotifier<int>(0);
+
+  @override
+  void setState(VoidCallback fn) {
+    super.setState(fn);
+    _overlayRevision.value++;
+  }
+
   Worker? _waylandKeyboardGateWorker;
   bool _waylandKeyboardGateInitialized = false;
 
@@ -214,6 +226,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   void dispose() {
     _tapKeyboardTimer?.cancel();
     _tapKeyboardTimer = null;
+    _overlayRevision.dispose();
     gFFI.cursorModel.textCursorVersion
         .removeListener(_onTextCursorShapeChanged);
     if (gFFI.ffiModel.onRemoteTap == _onRemoteTap) {
@@ -749,30 +762,38 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         !miniWindow && (!_showBar || keyboardIsVisible || _showGestureHelp);
 
     Widget buildRemoteOverlay() {
-      final orientationBuilder = OrientationBuilder(builder: (ctx, orientation) {
-        if (_currentOrientation != orientation) {
-          Timer(const Duration(milliseconds: 200), () {
-            if (isOhos && !mounted) return;
-            gFFI.dialogManager.resetMobileActionsOverlay(ffi: gFFI);
-            _currentOrientation = orientation;
-            if (isOhos) {
-              gFFI.canvasModel.rescaleForViewportChange();
-            } else {
-              gFFI.canvasModel.updateViewStyle();
+      // Built fresh on every overlay rebuild: the Overlay keeps the entry from
+      // its first build, so reusing a widget instance here would freeze the
+      // remote body (no soft-keyboard field, no gesture help, no cursor toggle).
+      Widget buildBody() {
+        return Obx(() {
+          final physicalMouse = inputModel.isPhysicalMouse.value;
+          return OrientationBuilder(builder: (ctx, orientation) {
+            if (_currentOrientation != orientation) {
+              Timer(const Duration(milliseconds: 200), () {
+                if (isOhos && !mounted) return;
+                gFFI.dialogManager.resetMobileActionsOverlay(ffi: gFFI);
+                _currentOrientation = orientation;
+                if (isOhos) {
+                  gFFI.canvasModel.rescaleForViewportChange();
+                } else {
+                  gFFI.canvasModel.updateViewStyle();
+                }
+              });
             }
-          });
-        }
-        return Container(
-          color: MyTheme.canvasColor,
-          child: withKeyHelpTools(
-              inputModel.isPhysicalMouse.value
+            return Container(
+              color: MyTheme.canvasColor,
+              child: withKeyHelpTools(physicalMouse
                   ? getBodyForMobile()
                   : RawTouchGestureDetectorRegion(
                       child: getBodyForMobile(),
                       ffi: gFFI,
                     )),
-        );
-      });
+            );
+          });
+        });
+      }
+
       return getRawPointerAndKeyBody(Overlay(
         initialEntries: [
           OverlayEntry(builder: (context) {
@@ -781,7 +802,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 color: kColorCanvas,
                 child: isWebDesktop
                     ? getBodyForDesktopWithListener()
-                    : SafeArea(child: orientationBuilder),
+                    : SafeArea(child: buildBody()),
               );
             }
             return ValueListenableBuilder<bool>(
@@ -801,7 +822,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                         ),
                 );
               },
-              child: orientationBuilder,
+              child: ValueListenableBuilder<int>(
+                valueListenable: _overlayRevision,
+                builder: (context, _, __) => buildBody(),
+              ),
             );
           })
         ],
@@ -892,6 +916,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     // events that arrive while the soft keyboard is up are not counted: some
     // input methods deliver their keys that way.
     if (event is KeyDownEvent && !_showEdit) {
+      debugPrint('hardwareKeyDown ${event.logicalKey.keyLabel} '
+          'physical=${event.physicalKey.debugName}');
       _lastHardwareKeyAt = DateTime.now();
     }
     return handleMobileLocalKeyEvent(event,
