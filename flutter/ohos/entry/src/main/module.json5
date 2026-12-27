@@ -101,6 +101,16 @@
             "EntryAbility"
           ]
         }
+      },
+      {
+        "name": "ohos.permission.MICROPHONE",
+        "reason": "$string:MICROPHONE_reason",
+        "usedScene": {
+          "when": "inuse",
+          "abilities": [
+            "EntryAbility"
+          ]
+        }
       }
     ]
   }

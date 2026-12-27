@@ -273,6 +273,8 @@ class PlatformFFI {
 
   Future<void> setKeepScreenOn(bool enabled) async {}
 
+  Future<void> setPointerVisible(bool visible) async {}
+
   Future<String> getOhosDownloadDirectory() async =>
       throw UnsupportedError('HarmonyOS Download directory is unavailable');
 

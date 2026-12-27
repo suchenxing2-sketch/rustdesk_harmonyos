@@ -4,6 +4,7 @@ import { deviceInfo } from '@kit.BasicServicesKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { i18n } from '@kit.LocalizationKit';
 import { display, window } from '@kit.ArkUI';
+import { pointer } from '@kit.InputKit';
 import { fileIo, fileUri, picker } from '@kit.CoreFileKit';
 import {
   AbilityAware,
@@ -39,6 +40,7 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
   private sessionWindowAlign: string;
   private launchDelivered: boolean = false;
   private closingSelf: boolean = false;
+  private pointerHidden: boolean = false;
   private focusWindow: window.Window | null = null;
   private readonly onWindowEvent = (event: window.WindowEventType): void => {
     if (event === window.WindowEventType.WINDOW_ACTIVE) {
@@ -122,6 +124,7 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
 
   onDetachedFromEngine(binding: FlutterPluginBinding): void {
     this.stopObservingWindowFocus();
+    this.setPointerVisible(true);
     this.landscapeMultiWindowEnabled = false;
     this.windowDecorHidden = false;
     this.cancelCaptionRetry();
@@ -144,6 +147,7 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
 
   onDetachedFromAbility(): void {
     this.stopObservingWindowFocus();
+    this.setPointerVisible(true);
     // An explicitly started host survives Ability recreation, so its continuous-task indicator
     // must remain active until the local Stop service action tears both down.
     this.abilityContext = null;
@@ -324,6 +328,12 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
             return null;
           });
           return;
+        case 'setPointerVisible': {
+          const visible = (call.argument('visible') as boolean | null) ?? true;
+          this.setPointerVisible(visible);
+          result.success(null);
+          return;
+        }
         case 'setFullscreen':
           this.withMainWindow(result, async (mainWindow: window.Window): Promise<Object | null> => {
             const enabled = (call.argument('enabled') as boolean | null) ?? false;
@@ -872,6 +882,19 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
       return descriptor.name;
     }
     return `Audio device ${descriptor.id}`;
+  }
+
+  private setPointerVisible(visible: boolean): void {
+    const nextHidden = !visible;
+    if (nextHidden === this.pointerHidden) {
+      return;
+    }
+    try {
+      pointer.setPointerVisibleSync(visible);
+      this.pointerHidden = nextHidden;
+    } catch (error) {
+      console.error(`RustDesk setPointerVisible(${visible}) failed: ${this.errorMessage(error)}`);
+    }
   }
 
   private errorMessage(error: Object): string {

@@ -549,6 +549,14 @@ class PlatformFFI {
         .invokeMethod<void>('setKeepScreenOn', {'enabled': enabled});
   }
 
+  Future<void> setPointerVisible(bool visible) async {
+    if (!isOhos) return;
+    try {
+      await _toOhosChannel
+          .invokeMethod<void>('setPointerVisible', {'visible': visible});
+    } catch (_) {}
+  }
+
   /// Native fullscreen for the main window or a 2in1 session window.
   Future<void> setFullscreen(bool enabled) async {
     if (!isOhos) return;

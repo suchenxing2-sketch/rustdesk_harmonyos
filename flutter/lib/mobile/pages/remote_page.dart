@@ -94,6 +94,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Timer? _timer;
   bool _showBar = !isWebDesktop;
   bool _showGestureHelp = false;
+  bool _ohosPointerHidden = false;
+  bool _ohosMouseInside = false;
   String _value = '';
   Orientation? _currentOrientation;
   Size? _lastOhosWindowSize;
@@ -239,6 +241,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       gFFI.ffiModel.removeListener(_syncOhosLandscapeMultiWindow);
       gFFI.canvasModel.removeListener(_syncOhosLandscapeMultiWindow);
       unawaited(platformFFI.setLandscapeMultiWindow(false));
+      unawaited(platformFFI.setPointerVisible(true));
+      _ohosPointerHidden = false;
     } else {
       unawaited(bind.sessionClose(sessionId: sessionId));
     }
@@ -290,6 +294,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       trySyncClipboard();
       _disableOhosImePreviewText();
+      _syncOhosPointerVisibility();
+    } else if (isOhos &&
+        (state == AppLifecycleState.inactive ||
+            state == AppLifecycleState.paused ||
+            state == AppLifecycleState.detached)) {
+      _ohosPointerHidden = false;
+      unawaited(platformFFI.setPointerVisible(true));
     }
   }
 
@@ -915,10 +926,46 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         inputModel: inputModel);
   }
 
+  void _syncOhosPointerVisibility() {
+    if (!isOhos) return;
+    final shouldHide =
+        _ohosMouseInside && showCursorPaint && inputModel.isPhysicalMouse.value;
+    if (shouldHide == _ohosPointerHidden) return;
+    _ohosPointerHidden = shouldHide;
+    unawaited(platformFFI.setPointerVisible(!shouldHide));
+  }
+
   Widget getRawPointerAndKeyBody(Widget child) {
     final ffiModel = Provider.of<FfiModel>(context);
     return RawPointerMouseRegion(
       cursor: ffiModel.keyboard ? SystemMouseCursors.none : MouseCursor.defer,
+      onEnter: (evt) {
+        if (isOhos && evt.kind == PointerDeviceKind.mouse) {
+          _ohosMouseInside = true;
+          if (!inputModel.isPhysicalMouse.value) {
+            inputModel.isPhysicalMouse.value = true;
+          }
+          _syncOhosPointerVisibility();
+        }
+      },
+      onExit: (evt) {
+        if (isOhos) {
+          _ohosMouseInside = false;
+          _syncOhosPointerVisibility();
+        }
+      },
+      onPointerDown: (evt) {
+        if (isOhos && evt.kind == PointerDeviceKind.mouse) {
+          _ohosMouseInside = true;
+          if (!inputModel.isPhysicalMouse.value) {
+            inputModel.isPhysicalMouse.value = true;
+          }
+          _syncOhosPointerVisibility();
+        } else if (isOhos && evt.kind == PointerDeviceKind.touch) {
+          _ohosMouseInside = false;
+          _syncOhosPointerVisibility();
+        }
+      },
       inputModel: inputModel,
       // Disable RawKeyFocusScope before the connecting is established.
       // The "Delete" key on the soft keyboard may be grabbed when inputting the password dialog.
@@ -1003,13 +1050,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                   "get_value", "KEY_IS_SUPPORT_VOICE_CALL"),
                               hasData: (isSupportVoiceCall) => IconButton(
                                     color: Colors.white,
-                                    icon: isAndroid && isSupportVoiceCall
+                                    icon: (isAndroid || isOhos) && isSupportVoiceCall
                                         ? SvgPicture.asset('assets/chat.svg',
                                             colorFilter: ColorFilter.mode(
                                                 Colors.white, BlendMode.srcIn))
                                         : Icon(Icons.message),
                                     onPressed: () =>
-                                        isAndroid && isSupportVoiceCall
+                                        (isAndroid || isOhos) && isSupportVoiceCall
                                             ? showChatOptions(widget.id)
                                             : onPressedTextChat(widget.id),
                                   ))

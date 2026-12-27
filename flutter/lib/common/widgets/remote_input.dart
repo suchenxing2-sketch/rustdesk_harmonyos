@@ -149,8 +149,10 @@ class _RawTouchGestureDetectorRegionState
   SessionID get sessionId => ffi.sessionId;
   bool get canvasLocked => isMobile && ffi.canvasModel.locked;
   // Mobile touch mode with a desktop peer: one-finger swipe scrolls.
+  // On HarmonyOS, single-finger swipe sends left-button drag so users can
+  // rubber-band select files on the desktop like a mouse (3-finger scrolls).
   bool get _singleFingerScrollEnabled =>
-      isMobile && ffiModel.touchMode && !ffiModel.isPeerMobile;
+      isMobile && !isOhos && ffiModel.touchMode && !ffiModel.isPeerMobile;
 
   @override
   void dispose() {
