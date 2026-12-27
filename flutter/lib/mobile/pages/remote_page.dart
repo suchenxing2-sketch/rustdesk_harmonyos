@@ -334,6 +334,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   /// user dismisses the input method.
   void _onOhosSoftKeyboardFocusChanged() {
     if (!isOhos || !mounted) return;
+    debugPrint('softKbFocusChanged hasFocus=${_mobileFocusNode.hasFocus} '
+        'showEdit=$_showEdit primary=${FocusManager.instance.primaryFocus}');
     if (_mobileFocusNode.hasFocus) {
       _disableOhosImePreviewText();
       return;
@@ -640,6 +642,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   void _openKeyboardUnlocked() {
+    debugPrint('_openKeyboardUnlocked');
     inputModel.keyboardInputAllowed = true;
     gFFI.invokeMethod("enable_soft_keyboard", true);
     // destroy first, so that our _value trick can work
@@ -648,11 +651,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     setState(() => _showEdit = false);
     _timer?.cancel();
     _timer = Timer(kMobileDelaySoftKeyboard, () {
+      debugPrint('openKeyboard timer1 showEdit=true');
       // show now, and sleep a while to requestFocus to
       // make sure edit ready, so that keyboard won't show/hide/show/hide happen
       setState(() => _showEdit = true);
       _timer?.cancel();
       _timer = Timer(kMobileDelaySoftKeyboardFocus, () {
+        debugPrint('openKeyboard timer2 requestFocus');
         // HarmonyOS keeps the system bars hidden, see onSoftKeyboardChanged.
         if (!isOhos) {
           SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
@@ -674,6 +679,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   /// if the tapped spot is a text field, or put it away if it is not.
   void _onRemoteTap(Offset localPos) {
     if (!isOhos) return;
+    debugPrint('onRemoteTap $localPos physicalMouse=${inputModel.isPhysicalMouse.value} '
+        'extKb=$_externalKeyboardActive viewOnly=${gFFI.ffiModel.viewOnly} '
+        'kb=${gFFI.ffiModel.keyboard} allowed=${inputModel.keyboardInputAllowed} '
+        'isText=${gFFI.cursorModel.isTextCursor} showEdit=$_showEdit');
     if (gFFI.ffiModel.viewOnly || !gFFI.ffiModel.keyboard) return;
     if (!inputModel.keyboardInputAllowed) return;
     // External mouse / keyboard: behave like a computer, no soft keyboard.
@@ -691,6 +700,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   /// is still waiting for its verdict, open the keyboard right away.
   void _onTextCursorShapeChanged() {
     if (!isOhos) return;
+    debugPrint('textCursorShapeChanged isText=${gFFI.cursorModel.isTextCursor} '
+        'timer=${_tapKeyboardTimer?.isActive} showEdit=$_showEdit');
     final timer = _tapKeyboardTimer;
     if (timer == null || !timer.isActive) return;
     if (gFFI.cursorModel.isTextCursor && !_showEdit) {
@@ -699,6 +710,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   void _evaluateTapForKeyboard(int seq) {
+    debugPrint('evaluateTap seq=$seq/$_tapSeq mounted=$mounted '
+        'isText=${gFFI.cursorModel.isTextCursor} showEdit=$_showEdit');
     if (!mounted || seq != _tapSeq) return;
     if (gFFI.cursorModel.isTextCursor) {
       _tapKeyboardTimer?.cancel();
@@ -1027,7 +1040,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   bool get showCursorPaint =>
       !gFFI.ffiModel.isPeerAndroid &&
       !gFFI.canvasModel.cursorEmbedded &&
-      !gFFI.inputModel.relativeMouseMode.value;
+      !gFFI.inputModel.relativeMouseMode.value &&
+      // HarmonyOS: fingers operate without a pointer (tap where you point,
+      // like on a phone), so the remote cursor is not shown while touching.
+      // An external mouse brings the pointer back, like on a computer.
+      (!gFFI.ffiModel.touchOnlyMode || inputModel.isPhysicalMouse.value);
 
   // The key bar sits above the canvas, outside its gesture region: a touch on the bar must not
   // also reach the canvas recognizers, which would send it to the remote as a mouse event.

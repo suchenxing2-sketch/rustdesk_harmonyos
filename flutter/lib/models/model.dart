@@ -3696,6 +3696,7 @@ class CursorModel with ChangeNotifier {
     final generation = _generation;
     if (_unavailable == id) _unavailable = null;
     _textCursorMap[id] = looksLikeTextCursor(rgba, width, height);
+    debugPrint('cursorData id=$id ${width}x$height text=${_textCursorMap[id]}');
     final hotx = hotxInt.toDouble();
     final hoty = hotyInt.toDouble();
     final image = await img.decodeImageFromPixels(
@@ -3971,6 +3972,8 @@ class CursorModel with ChangeNotifier {
     return tmp != null || cache != null;
   }
 
+  static const bool _kDebugTextCursor = true;
+
   /// Recognises a text (I-beam) cursor from its RGBA bitmap, without relying
   /// on cursor ids, which are numeric handles on most peers.
   ///
@@ -3978,8 +3981,15 @@ class CursorModel with ChangeNotifier {
   /// height and serifs (wide top/bottom rows); a plain thin bar also counts.
   /// Arrows, hands, resize arrows and crosses do not match.
   static bool looksLikeTextCursor(Uint8List rgba, int width, int height) {
-    if (width <= 0 || height <= 0 || rgba.length < width * height * 4) {
+    bool fail(String why, [String extra = '']) {
+      if (_kDebugTextCursor) {
+        debugPrint('textCursor? no ($why$extra) ${width}x$height');
+      }
       return false;
+    }
+
+    if (width <= 0 || height <= 0 || rgba.length < width * height * 4) {
+      return fail('bad-size');
     }
     bool opaque(int x, int y) => rgba[(y * width + x) * 4 + 3] > 32;
 
@@ -3994,10 +4004,10 @@ class CursorModel with ChangeNotifier {
         }
       }
     }
-    if (x1 < x0) return false;
+    if (x1 < x0) return fail('empty');
     final bw = x1 - x0 + 1;
     final bh = y1 - y0 + 1;
-    if (bh < 9 || bw > bh * 0.75) return false;
+    if (bh < 9 || bw > bh * 0.75) return fail('shape', ' bbox=${bw}x$bh');
 
     // A vertical stem: one of the central columns is opaque over (nearly) the
     // whole height.
@@ -4012,7 +4022,7 @@ class CursorModel with ChangeNotifier {
       }
       if (run >= (bh * 0.85).ceil()) hasStem = true;
     }
-    if (!hasStem) return false;
+    if (!hasStem) return fail('no-stem', ' bbox=${bw}x$bh');
 
     // The middle part is just the stem: no horizontal bar through the middle
     // (which distinguishes it from a crosshair).
@@ -4027,7 +4037,9 @@ class CursorModel with ChangeNotifier {
       midOpaque += count;
       midRows++;
     }
-    if (midRows == 0 || midOpaque / midRows > bw * 0.5) return false;
+    if (midRows == 0 || midOpaque / midRows > bw * 0.5) {
+      return fail('mid-wide', ' bbox=${bw}x$bh');
+    }
 
     // Serifs at the top / bottom, or a very thin plain bar.
     var topCount = 0, bottomCount = 0;
@@ -4037,7 +4049,13 @@ class CursorModel with ChangeNotifier {
     }
     final hasSerif = topCount >= bw * 0.5 || bottomCount >= bw * 0.5;
     final isThinBar = bw <= bh * 0.22;
-    return hasSerif || isThinBar;
+    if (!hasSerif && !isThinBar) {
+      return fail('no-serif', ' bbox=${bw}x$bh top=$topCount bot=$bottomCount');
+    }
+    if (_kDebugTextCursor) {
+      debugPrint('textCursor? yes bbox=${bw}x$bh ${width}x$height');
+    }
+    return true;
   }
 
   updateCursorId(Map<String, dynamic> evt) {
