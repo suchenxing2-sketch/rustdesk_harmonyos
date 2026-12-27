@@ -915,7 +915,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     // bring up the soft keyboard while the user is typing on real keys. Key
     // events that arrive while the soft keyboard is up are not counted: some
     // input methods deliver their keys that way.
-    if (event is KeyDownEvent && !_showEdit) {
+    // Only real keys count as a physical keyboard: the HarmonyOS input method
+    // also reports soft-keyboard typing as key events, but those carry no
+    // physical key (usbHidUsage 0), so they must not switch us to PC mode.
+    if (event is KeyDownEvent &&
+        !_showEdit &&
+        event.physicalKey.usbHidUsage != 0) {
       debugPrint('hardwareKeyDown ${event.logicalKey.keyLabel} '
           'physical=${event.physicalKey.debugName}');
       _lastHardwareKeyAt = DateTime.now();
