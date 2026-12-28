@@ -459,7 +459,7 @@ class InputModel {
   // mouse
   final isPhysicalMouse = false.obs;
   // In-app damping for Bluetooth mouse on HarmonyOS (leaves system pointer speed unchanged).
-  static const double _kOhosMouseDamping = 0.7;
+  static const double _kOhosMouseDamping = 0.85;
   // Cap per-event damped delta to prevent accumulated edge/acceleration spikes.
   static const double _kOhosMouseMaxRawDelta = 24.0;
   int _ohosRawDeltaLogCount = 0;
