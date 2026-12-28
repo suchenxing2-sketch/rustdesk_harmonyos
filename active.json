@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "revision": 47,
-  "updated_at": "2026-12-28T21:48:00",
-  "mode": "local",
-  "id_server": "59.66.154.249",
-  "relay_server": "59.66.154.249",
-  "api_server": "",
+  "revision": 48,
+  "updated_at": "2026-12-28T22:08:12",
+  "mode": "cloud",
+  "id_server": "mumbai-mambo-walked-plant.trycloudflare.com",
+  "relay_server": "worlds-monica-indiana-stocks.trycloudflare.com",
+  "api_server": "https://mumbai-mambo-walked-plant.trycloudflare.com",
   "key": "HvN715xiexhiovdUWp77F1RNi4Y6JZwY0hV9xZzlgqs=",
-  "websocket": false
+  "websocket": true
 }
