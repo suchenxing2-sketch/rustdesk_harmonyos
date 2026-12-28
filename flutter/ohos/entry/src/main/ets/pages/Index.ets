@@ -30,10 +30,13 @@ struct Index {
             const dy: number = event.rawDeltaY ?? 0;
             if (Number.isFinite(dx) && Number.isFinite(dy) && (dx !== 0 || dy !== 0)) {
               if (this.mouseDeltaLogCount < 5 || this.mouseDeltaLogCount % 500 === 0) {
-                console.info(`ReskMouseDelta #${this.mouseDeltaLogCount}: rawDelta=(${dx}, ${dy})`);
+                console.warn(`ReskMouseDelta #${this.mouseDeltaLogCount}: rawDelta=(${dx}, ${dy})`);
               }
               this.mouseDeltaLogCount++;
               this.context.eventHub.emit('EVENT_OHOS_MOUSE_DELTA', dx, dy);
+            } else if (this.mouseDeltaLogCount < 3) {
+              console.warn(`ReskMouseDelta #${this.mouseDeltaLogCount}: zero/invalid rawDelta=(${event.rawDeltaX}, ${event.rawDeltaY}) win=(${event.windowX}, ${event.windowY})`);
+              this.mouseDeltaLogCount++;
             }
           }
         })

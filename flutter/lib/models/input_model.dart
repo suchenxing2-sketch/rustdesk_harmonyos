@@ -460,6 +460,7 @@ class InputModel {
   final isPhysicalMouse = false.obs;
   // In-app damping for Bluetooth mouse on HarmonyOS (leaves system pointer speed unchanged).
   static const double _kOhosMouseDamping = 0.5;
+  int _ohosRawDeltaLogCount = 0;
   Offset? _ohosRawMouseLast;
   Offset? _ohosDampedMousePos;
   Size _ohosLastUsableSize = Size.zero;
@@ -1986,6 +1987,11 @@ class InputModel {
     final dampedLast = _ohosDampedMousePos ?? _ohosRawMouseLast;
     if (dampedLast == null) return;
     _ohosUsingRawDelta = true;
+    if (_ohosRawDeltaLogCount < 5) {
+      _ohosRawDeltaLogCount++;
+      debugPrint(
+          '[resk-mouse] rawDelta#$_ohosRawDeltaLogCount dx=$dx dy=$dy damping=$_kOhosMouseDamping size=$size');
+    }
     final next = Offset(
       (dampedLast.dx + dx * _kOhosMouseDamping).clamp(0.0, size.width),
       (dampedLast.dy + dy * _kOhosMouseDamping).clamp(0.0, size.height),
