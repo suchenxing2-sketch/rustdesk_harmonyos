@@ -1978,9 +1978,13 @@ class InputModel {
     if (!_pointerInsideImage || !isPhysicalMouse.value) return;
     if (isViewOnly && !showMyCursor) return;
     if (_relativeMouse.enabled.value) return;
-    final dampedLast = _ohosDampedMousePos;
+    if (_ohosLastUsableSize.width <= 0 || _ohosLastUsableSize.height <= 0) {
+      _updateOhosUsableSizeFromCurrentView();
+    }
     final size = _ohosLastUsableSize;
-    if (dampedLast == null || size.width <= 0 || size.height <= 0) return;
+    if (size.width <= 0 || size.height <= 0) return;
+    final dampedLast = _ohosDampedMousePos ?? _ohosRawMouseLast;
+    if (dampedLast == null) return;
     _ohosUsingRawDelta = true;
     final next = Offset(
       (dampedLast.dx + dx * _kOhosMouseDamping).clamp(0.0, size.width),
@@ -1995,17 +1999,6 @@ class InputModel {
     );
   }
 
-  double _dampOhosMouseAxis(
-      double raw, double rawLast, double dampedLast, double extent) {
-    final delta = raw - rawLast;
-    if (delta == 0.0) return dampedLast;
-    // Pure constant-rate damping with no edge catch-up acceleration.
-    // When ArkTS delivers rawDeltaX/Y, _handleOhosRawMouseDelta drives the
-    // cursor directly so all four edges remain reachable at constant speed.
-    final next = dampedLast + delta * _kOhosMouseDamping;
-    return extent > 0 ? next.clamp(0.0, extent) : next;
-  }
-
   Offset _applyOhosMouseDamping(Offset rawPos, Size viewSize) {
     _ohosLastUsableSize = viewSize;
     if (platformFFI.onOhosMouseRawDelta != _handleOhosRawMouseDelta) {
@@ -2015,20 +2008,13 @@ class InputModel {
       _ohosRawMouseLast = rawPos;
       return _ohosDampedMousePos!;
     }
-    final rawLast = _ohosRawMouseLast;
-    final dampedLast = _ohosDampedMousePos;
-    if (rawLast == null || dampedLast == null) {
-      _ohosRawMouseLast = rawPos;
-      _ohosDampedMousePos = rawPos;
-      return rawPos;
-    }
-    final next = Offset(
-      _dampOhosMouseAxis(rawPos.dx, rawLast.dx, dampedLast.dx, viewSize.width),
-      _dampOhosMouseAxis(rawPos.dy, rawLast.dy, dampedLast.dy, viewSize.height),
-    );
+    // Fallback when ArkTS rawDeltaX/Y is unavailable: pass rawPos straight
+    // through (1.0x linear, full screen reachable, constant speed). Never
+    // apply unclamped/uncompensated sub-1.0x delta on bounded localPosition,
+    // which traps the cursor inside a smaller sub-rectangle.
     _ohosRawMouseLast = rawPos;
-    _ohosDampedMousePos = next;
-    return next;
+    _ohosDampedMousePos = rawPos;
+    return rawPos;
   }
 
   Offset _pointerPositionForRemoteCanvas(PointerEvent event) {

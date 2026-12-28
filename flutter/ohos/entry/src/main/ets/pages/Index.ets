@@ -11,22 +11,36 @@ struct Index {
   private context = getContext(this) as common.UIAbilityContext
   @LocalStorageLink('viewId') viewId: string = "";
 
+  private mouseDeltaLogCount: number = 0
+
   build() {
-    Column() {
+    Stack() {
       FlutterPage({ viewId: this.viewId })
+        .width('100%')
+        .height('100%')
+      // Transparent sibling overlay observes raw hardware mouse deltas without
+      // blocking FlutterPage's XComponent hit-testing.
+      Row()
+        .width('100%')
+        .height('100%')
+        .hitTestBehavior(HitTestMode.Transparent)
+        .onMouse((event: MouseEvent): void => {
+          if (event.action === MouseAction.Move) {
+            const dx: number = event.rawDeltaX ?? 0;
+            const dy: number = event.rawDeltaY ?? 0;
+            if (Number.isFinite(dx) && Number.isFinite(dy) && (dx !== 0 || dy !== 0)) {
+              if (this.mouseDeltaLogCount < 5 || this.mouseDeltaLogCount % 500 === 0) {
+                console.info(`ReskMouseDelta #${this.mouseDeltaLogCount}: rawDelta=(${dx}, ${dy})`);
+              }
+              this.mouseDeltaLogCount++;
+              this.context.eventHub.emit('EVENT_OHOS_MOUSE_DELTA', dx, dy);
+            }
+          }
+        })
     }
     .width('100%')
     .height('100%')
     .backgroundColor($r('app.color.start_window_background'))
-    .onMouse((event: MouseEvent): void => {
-      if (event.action === MouseAction.Move) {
-        const dx: number = event.rawDeltaX ?? 0;
-        const dy: number = event.rawDeltaY ?? 0;
-        if (dx !== 0 || dy !== 0) {
-          this.context.eventHub.emit('EVENT_OHOS_MOUSE_DELTA', dx, dy);
-        }
-      }
-    })
   }
 
   onBackPress(): boolean {
