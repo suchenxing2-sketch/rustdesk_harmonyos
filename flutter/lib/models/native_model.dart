@@ -88,6 +88,7 @@ class PlatformFFI {
   final _toAndroidChannel = const MethodChannel('mChannel');
   final _toOhosChannel =
       const MethodChannel('com.carriez.flutter_hbb/platform');
+  void Function(double dx, double dy)? onOhosMouseRawDelta;
 
   RustdeskImpl get ffiBind => _ffiBind;
   @visibleForTesting
@@ -602,6 +603,16 @@ class PlatformFFI {
         return true;
       case 'onWindowStatus':
         _applyOhosWindowStatus(call.arguments);
+        return true;
+      case 'onMouseRawDelta':
+        if (call.arguments is Map) {
+          final args = call.arguments as Map;
+          final dx = (args['dx'] as num?)?.toDouble() ?? 0.0;
+          final dy = (args['dy'] as num?)?.toDouble() ?? 0.0;
+          if (dx != 0.0 || dy != 0.0) {
+            onOhosMouseRawDelta?.call(dx, dy);
+          }
+        }
         return true;
       default:
         return false;

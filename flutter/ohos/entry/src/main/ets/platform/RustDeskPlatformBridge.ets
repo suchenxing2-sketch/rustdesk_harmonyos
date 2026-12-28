@@ -42,6 +42,12 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
   private closingSelf: boolean = false;
   private pointerHidden: boolean = false;
   private focusWindow: window.Window | null = null;
+  private readonly onMouseRawDelta = (dx: number, dy: number): void => {
+    this.channel?.invokeMethod('onMouseRawDelta', {
+      'dx': dx,
+      'dy': dy,
+    });
+  };
   private readonly onWindowEvent = (event: window.WindowEventType): void => {
     if (event === window.WindowEventType.WINDOW_ACTIVE) {
       this.channel?.invokeMethod('onWindowFocus', true);
@@ -143,9 +149,11 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
 
   onAttachedToAbility(binding: AbilityPluginBinding): void {
     this.abilityContext = binding.getAbility().context;
+    this.abilityContext.eventHub.on('EVENT_OHOS_MOUSE_DELTA', this.onMouseRawDelta);
   }
 
   onDetachedFromAbility(): void {
+    this.abilityContext?.eventHub.off('EVENT_OHOS_MOUSE_DELTA', this.onMouseRawDelta);
     this.stopObservingWindowFocus();
     this.setPointerVisible(true);
     // An explicitly started host survives Ability recreation, so its continuous-task indicator

@@ -459,9 +459,11 @@ class InputModel {
   // mouse
   final isPhysicalMouse = false.obs;
   // In-app damping for Bluetooth mouse on HarmonyOS (leaves system pointer speed unchanged).
-  static const double _kOhosMouseDamping = 0.7;
+  static const double _kOhosMouseDamping = 0.5;
   Offset? _ohosRawMouseLast;
   Offset? _ohosDampedMousePos;
+  Size _ohosLastUsableSize = Size.zero;
+  bool _ohosUsingRawDelta = false;
   int _lastButtons = 0;
   int _pressedMouseButtons = 0;
   Offset lastMousePos = Offset.zero;
@@ -1630,6 +1632,14 @@ class InputModel {
     }
     if (isPhysicalMouse.value) {
       if (!_relativeMouse.handleRelativeMouseMove(e.localPosition)) {
+        if (isOhos && _ohosUsingRawDelta && _ohosDampedMousePos != null) {
+          _updateOhosUsableSizeFromCurrentView();
+          if (e.buttons != _lastButtons) {
+            handleMouse(_getMouseEvent(e, _kMouseEventMove), _ohosDampedMousePos!,
+                edgeScroll: useEdgeScroll);
+          }
+          return;
+        }
         final canvasPosition = _pointerPositionForRemoteCanvas(e);
         handleMouse(_getMouseEvent(e, _kMouseEventMove), canvasPosition,
             edgeScroll: useEdgeScroll);
@@ -1919,6 +1929,14 @@ class InputModel {
     }
     if (isPhysicalMouse.value) {
       if (!_relativeMouse.handleRelativeMouseMove(e.localPosition)) {
+        if (isOhos && _ohosUsingRawDelta && _ohosDampedMousePos != null) {
+          _updateOhosUsableSizeFromCurrentView();
+          if (e.buttons != _lastButtons) {
+            handleMouse(_getMouseEvent(e, _kMouseEventMove), _ohosDampedMousePos!,
+                edgeScroll: useEdgeScroll);
+          }
+          return;
+        }
         final canvasPosition = _pointerPositionForRemoteCanvas(e);
         handleMouse(_getMouseEvent(e, _kMouseEventMove), canvasPosition,
             edgeScroll: useEdgeScroll);
@@ -1943,31 +1961,60 @@ class InputModel {
   void _resetOhosMouseDamping() {
     _ohosRawMouseLast = null;
     _ohosDampedMousePos = null;
+    _ohosUsingRawDelta = false;
+  }
+
+  void _updateOhosUsableSizeFromCurrentView() {
+    final mediaData = MediaQueryData.fromView(
+        WidgetsBinding.instance.platformDispatcher.views.first);
+    final adjustY = parent.target?.canvasModel.getAdjustY() ?? 0.0;
+    _ohosLastUsableSize = Size(
+      max(0.0, mediaData.size.width - mediaData.padding.horizontal),
+      max(0.0, mediaData.size.height - mediaData.padding.vertical - adjustY),
+    );
+  }
+
+  void _handleOhosRawMouseDelta(double dx, double dy) {
+    if (!_pointerInsideImage || !isPhysicalMouse.value) return;
+    if (isViewOnly && !showMyCursor) return;
+    if (_relativeMouse.enabled.value) return;
+    final dampedLast = _ohosDampedMousePos;
+    final size = _ohosLastUsableSize;
+    if (dampedLast == null || size.width <= 0 || size.height <= 0) return;
+    _ohosUsingRawDelta = true;
+    final next = Offset(
+      (dampedLast.dx + dx * _kOhosMouseDamping).clamp(0.0, size.width),
+      (dampedLast.dy + dy * _kOhosMouseDamping).clamp(0.0, size.height),
+    );
+    if (next == dampedLast) return;
+    _ohosDampedMousePos = next;
+    handleMouse(
+      {'buttons': _lastButtons, 'type': _kMouseEventMove},
+      next,
+      edgeScroll: useEdgeScroll,
+    );
   }
 
   double _dampOhosMouseAxis(
       double raw, double rawLast, double dampedLast, double extent) {
     final delta = raw - rawLast;
     if (delta == 0.0) return dampedLast;
-    var next = dampedLast + delta * _kOhosMouseDamping;
-    if (extent <= 0) return next;
-    // Distribute any trailing lag smoothly across the entire remaining distance
-    // to the target edge (0 or extent) instead of snapping inside a narrow edge
-    // margin. Prevents sudden acceleration/slip during steady drags while still
-    // guaranteeing the remote cursor reaches all four screen edges.
-    if (delta < 0 && next > raw && rawLast > 0) {
-      final frac = (-delta / rawLast).clamp(0.0, 1.0);
-      final catchUp = (dampedLast - rawLast) * frac;
-      if (catchUp > 0) next -= catchUp;
-    } else if (delta > 0 && next < raw && rawLast < extent) {
-      final frac = (delta / (extent - rawLast)).clamp(0.0, 1.0);
-      final catchUp = (rawLast - dampedLast) * frac;
-      if (catchUp > 0) next += catchUp;
-    }
-    return next.clamp(0.0, extent);
+    // Pure constant-rate damping with no edge catch-up acceleration.
+    // When ArkTS delivers rawDeltaX/Y, _handleOhosRawMouseDelta drives the
+    // cursor directly so all four edges remain reachable at constant speed.
+    final next = dampedLast + delta * _kOhosMouseDamping;
+    return extent > 0 ? next.clamp(0.0, extent) : next;
   }
 
   Offset _applyOhosMouseDamping(Offset rawPos, Size viewSize) {
+    _ohosLastUsableSize = viewSize;
+    if (platformFFI.onOhosMouseRawDelta != _handleOhosRawMouseDelta) {
+      platformFFI.onOhosMouseRawDelta = _handleOhosRawMouseDelta;
+    }
+    if (_ohosUsingRawDelta && _ohosDampedMousePos != null) {
+      _ohosRawMouseLast = rawPos;
+      return _ohosDampedMousePos!;
+    }
     final rawLast = _ohosRawMouseLast;
     final dampedLast = _ohosDampedMousePos;
     if (rawLast == null || dampedLast == null) {
