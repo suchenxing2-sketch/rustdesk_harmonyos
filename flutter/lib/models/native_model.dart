@@ -89,6 +89,7 @@ class PlatformFFI {
   final _toOhosChannel =
       const MethodChannel('com.carriez.flutter_hbb/platform');
   void Function(double dx, double dy)? onOhosMouseRawDelta;
+  int _ohosRawDeltaLogCount = 0;
 
   RustdeskImpl get ffiBind => _ffiBind;
   @visibleForTesting
@@ -605,13 +606,24 @@ class PlatformFFI {
         _applyOhosWindowStatus(call.arguments);
         return true;
       case 'onMouseRawDelta':
-        if (call.arguments is Map) {
+        double dx = 0.0;
+        double dy = 0.0;
+        if (call.arguments is List && (call.arguments as List).length >= 2) {
+          final args = call.arguments as List;
+          dx = (args[0] as num?)?.toDouble() ?? 0.0;
+          dy = (args[1] as num?)?.toDouble() ?? 0.0;
+        } else if (call.arguments is Map) {
           final args = call.arguments as Map;
-          final dx = (args['dx'] as num?)?.toDouble() ?? 0.0;
-          final dy = (args['dy'] as num?)?.toDouble() ?? 0.0;
-          if (dx != 0.0 || dy != 0.0) {
-            onOhosMouseRawDelta?.call(dx, dy);
+          dx = (args['dx'] as num?)?.toDouble() ?? 0.0;
+          dy = (args['dy'] as num?)?.toDouble() ?? 0.0;
+        }
+        if (dx != 0.0 || dy != 0.0) {
+          if (_ohosRawDeltaLogCount < 3) {
+            _ohosRawDeltaLogCount++;
+            debugPrint(
+                '[resk-native] onMouseRawDelta#$_ohosRawDeltaLogCount dx=$dx dy=$dy hasCb=${onOhosMouseRawDelta != null}');
           }
+          onOhosMouseRawDelta?.call(dx, dy);
         }
         return true;
       default:

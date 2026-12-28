@@ -42,11 +42,13 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
   private closingSelf: boolean = false;
   private pointerHidden: boolean = false;
   private focusWindow: window.Window | null = null;
+  private mouseDeltaBridgeLogCount: number = 0;
   private readonly onMouseRawDelta = (dx: number, dy: number): void => {
-    this.channel?.invokeMethod('onMouseRawDelta', {
-      'dx': dx,
-      'dy': dy,
-    });
+    if (this.mouseDeltaBridgeLogCount < 3) {
+      console.warn(`ReskBridgeDelta #${this.mouseDeltaBridgeLogCount}: dx=${dx} dy=${dy} hasChannel=${this.channel !== null}`);
+      this.mouseDeltaBridgeLogCount++;
+    }
+    this.channel?.invokeMethod('onMouseRawDelta', [dx, dy]);
   };
   private readonly onWindowEvent = (event: window.WindowEventType): void => {
     if (event === window.WindowEventType.WINDOW_ACTIVE) {

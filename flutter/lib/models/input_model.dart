@@ -459,8 +459,9 @@ class InputModel {
   // mouse
   final isPhysicalMouse = false.obs;
   // In-app damping for Bluetooth mouse on HarmonyOS (leaves system pointer speed unchanged).
-  static const double _kOhosMouseDamping = 0.5;
+  static const double _kOhosMouseDamping = 0.7;
   int _ohosRawDeltaLogCount = 0;
+  int _ohosRawDeltaDropLogCount = 0;
   Offset? _ohosRawMouseLast;
   Offset? _ohosDampedMousePos;
   Size _ohosLastUsableSize = Size.zero;
@@ -1470,6 +1471,9 @@ class InputModel {
     // Track active model for side button events (Linux).
     if (enter) {
       _activeSideButtonModel = this;
+      if (isOhos) {
+        platformFFI.onOhosMouseRawDelta = _handleOhosRawMouseDelta;
+      }
     } else if (_activeSideButtonModel == this) {
       _activeSideButtonModel = null;
     }
@@ -1976,7 +1980,14 @@ class InputModel {
   }
 
   void _handleOhosRawMouseDelta(double dx, double dy) {
-    if (!_pointerInsideImage || !isPhysicalMouse.value) return;
+    if (!_pointerInsideImage || !isPhysicalMouse.value) {
+      if (_ohosRawDeltaDropLogCount < 3) {
+        _ohosRawDeltaDropLogCount++;
+        debugPrint(
+            '[resk-mouse] drop#$_ohosRawDeltaDropLogCount inside=$_pointerInsideImage phys=${isPhysicalMouse.value} dx=$dx dy=$dy');
+      }
+      return;
+    }
     if (isViewOnly && !showMyCursor) return;
     if (_relativeMouse.enabled.value) return;
     if (_ohosLastUsableSize.width <= 0 || _ohosLastUsableSize.height <= 0) {
@@ -1985,7 +1996,14 @@ class InputModel {
     final size = _ohosLastUsableSize;
     if (size.width <= 0 || size.height <= 0) return;
     final dampedLast = _ohosDampedMousePos ?? _ohosRawMouseLast;
-    if (dampedLast == null) return;
+    if (dampedLast == null) {
+      if (_ohosRawDeltaDropLogCount < 3) {
+        _ohosRawDeltaDropLogCount++;
+        debugPrint(
+            '[resk-mouse] drop#$_ohosRawDeltaDropLogCount noAnchor size=$size dx=$dx dy=$dy');
+      }
+      return;
+    }
     _ohosUsingRawDelta = true;
     if (_ohosRawDeltaLogCount < 5) {
       _ohosRawDeltaLogCount++;
