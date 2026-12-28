@@ -460,6 +460,8 @@ class InputModel {
   final isPhysicalMouse = false.obs;
   // In-app damping for Bluetooth mouse on HarmonyOS (leaves system pointer speed unchanged).
   static const double _kOhosMouseDamping = 0.7;
+  // Cap per-event damped delta to prevent accumulated edge/acceleration spikes.
+  static const double _kOhosMouseMaxRawDelta = 24.0;
   int _ohosRawDeltaLogCount = 0;
   int _ohosRawDeltaDropLogCount = 0;
   Offset? _ohosRawMouseLast;
@@ -1980,11 +1982,11 @@ class InputModel {
   }
 
   void _handleOhosRawMouseDelta(double dx, double dy) {
-    if (!_pointerInsideImage || !isPhysicalMouse.value) {
+    if (!isPhysicalMouse.value) {
       if (_ohosRawDeltaDropLogCount < 3) {
         _ohosRawDeltaDropLogCount++;
         debugPrint(
-            '[resk-mouse] drop#$_ohosRawDeltaDropLogCount inside=$_pointerInsideImage phys=${isPhysicalMouse.value} dx=$dx dy=$dy');
+            '[resk-mouse] drop#$_ohosRawDeltaDropLogCount phys=false dx=$dx dy=$dy');
       }
       return;
     }
@@ -2004,15 +2006,18 @@ class InputModel {
       }
       return;
     }
+    _pointerInsideImage = true;
     _ohosUsingRawDelta = true;
+    final clampedDx = dx.clamp(-_kOhosMouseMaxRawDelta, _kOhosMouseMaxRawDelta);
+    final clampedDy = dy.clamp(-_kOhosMouseMaxRawDelta, _kOhosMouseMaxRawDelta);
     if (_ohosRawDeltaLogCount < 5) {
       _ohosRawDeltaLogCount++;
       debugPrint(
-          '[resk-mouse] rawDelta#$_ohosRawDeltaLogCount dx=$dx dy=$dy damping=$_kOhosMouseDamping size=$size');
+          '[resk-mouse] rawDelta#$_ohosRawDeltaLogCount dx=$dx->$clampedDx dy=$dy->$clampedDy damping=$_kOhosMouseDamping size=$size');
     }
     final next = Offset(
-      (dampedLast.dx + dx * _kOhosMouseDamping).clamp(0.0, size.width),
-      (dampedLast.dy + dy * _kOhosMouseDamping).clamp(0.0, size.height),
+      (dampedLast.dx + clampedDx * _kOhosMouseDamping).clamp(0.0, size.width),
+      (dampedLast.dy + clampedDy * _kOhosMouseDamping).clamp(0.0, size.height),
     );
     if (next == dampedLast) return;
     _ohosDampedMousePos = next;
