@@ -998,8 +998,9 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
       if (rgba.byteLength < expectedLen || width > 256 || height > 256) {
         return;
       }
-      const copy = rgba.slice(0, expectedLen);
-      const pixelMap = image.createPixelMapSync(copy.buffer, {
+      const copy: Uint8Array = rgba.slice(0, expectedLen);
+      const buffer: ArrayBuffer = copy.buffer.slice(copy.byteOffset, copy.byteOffset + expectedLen);
+      const pixelMap = image.createPixelMapSync(buffer, {
         size: { width, height },
         pixelFormat: image.PixelMapFormat.RGBA_8888,
         alphaType: image.AlphaType.UNPREMUL,
@@ -1024,7 +1025,7 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
   private clearCustomCursor(mainWindow: window.Window): void {
     try {
       const windowId = mainWindow.getWindowProperties().id;
-      pointer.setPointerStyleSync(windowId, { id: pointer.PointerStyle.DEFAULT });
+      pointer.setPointerStyleSync(windowId, pointer.PointerStyle.DEFAULT);
     } catch (error) {
       console.error(`RustDesk clearCustomCursor failed: ${this.errorMessage(error)}`);
     }
