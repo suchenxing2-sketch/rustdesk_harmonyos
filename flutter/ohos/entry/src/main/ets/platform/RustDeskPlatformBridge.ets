@@ -41,9 +41,18 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
   private launchDelivered: boolean = false;
   private closingSelf: boolean = false;
   private pointerHidden: boolean = false;
+  private keepPointerHidden: boolean = false;
+  private lastPointerEnforceMs: number = 0;
   private focusWindow: window.Window | null = null;
   private mouseDeltaBridgeLogCount: number = 0;
   private readonly onMouseRawDelta = (dx: number, dy: number): void => {
+    if (this.keepPointerHidden) {
+      const now = Date.now();
+      if (now - this.lastPointerEnforceMs >= 120) {
+        this.lastPointerEnforceMs = now;
+        this.enforcePointerHidden();
+      }
+    }
     if (this.mouseDeltaBridgeLogCount < 3) {
       console.warn(`ReskBridgeDelta #${this.mouseDeltaBridgeLogCount}: dx=${dx} dy=${dy} hasChannel=${this.channel !== null}`);
       this.mouseDeltaBridgeLogCount++;
@@ -52,6 +61,9 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
   };
   private readonly onWindowEvent = (event: window.WindowEventType): void => {
     if (event === window.WindowEventType.WINDOW_ACTIVE) {
+      if (this.keepPointerHidden) {
+        this.enforcePointerHidden();
+      }
       this.channel?.invokeMethod('onWindowFocus', true);
     } else if (event === window.WindowEventType.WINDOW_INACTIVE ||
       event === window.WindowEventType.WINDOW_HIDDEN) {
@@ -894,11 +906,26 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
     return `Audio device ${descriptor.id}`;
   }
 
+  private enforcePointerHidden(): void {
+    try {
+      if (pointer.isPointerVisibleSync()) {
+        pointer.setPointerVisibleSync(false);
+        this.pointerHidden = true;
+      }
+    } catch (error) {
+      try {
+        pointer.setPointerVisibleSync(false);
+        this.pointerHidden = true;
+      } catch (e2) {
+        console.error(`RustDesk enforcePointerHidden failed: ${this.errorMessage(e2)}`);
+      }
+    }
+  }
+
   private setPointerVisible(visible: boolean): void {
     const nextHidden = !visible;
-    if (nextHidden === this.pointerHidden) {
-      return;
-    }
+    this.keepPointerHidden = nextHidden;
+    this.lastPointerEnforceMs = Date.now();
     try {
       pointer.setPointerVisibleSync(visible);
       this.pointerHidden = nextHidden;

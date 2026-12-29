@@ -296,6 +296,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       trySyncClipboard();
       _disableOhosImePreviewText();
+      _ohosPointerHidden = false;
       _syncOhosPointerVisibility();
     } else if (isOhos &&
         (state == AppLifecycleState.inactive ||
@@ -931,8 +932,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   void _syncOhosPointerVisibility() {
     if (!isOhos) return;
-    final shouldHide =
-        _ohosMouseInside && showCursorPaint && inputModel.isPhysicalMouse.value;
+    // Keep the HarmonyOS system black pointer hidden for the entire active
+    // remote session whenever the remote white cursor is painted, regardless
+    // of edge jitter or touch taps. It is restored on dispose or background.
+    final shouldHide = showCursorPaint;
     if (shouldHide == _ohosPointerHidden) return;
     _ohosPointerHidden = shouldHide;
     unawaited(platformFFI.setPointerVisible(!shouldHide));
@@ -941,19 +944,22 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Widget getRawPointerAndKeyBody(Widget child) {
     final ffiModel = Provider.of<FfiModel>(context);
     return RawPointerMouseRegion(
-      cursor: ffiModel.keyboard ? SystemMouseCursors.none : MouseCursor.defer,
+      cursor: (isOhos || ffiModel.keyboard)
+          ? SystemMouseCursors.none
+          : MouseCursor.defer,
       onEnter: (evt) {
         if (isOhos && evt.kind == PointerDeviceKind.mouse) {
           _ohosMouseInside = true;
           if (!inputModel.isPhysicalMouse.value) {
             inputModel.isPhysicalMouse.value = true;
           }
+          _ohosPointerHidden = false;
           _syncOhosPointerVisibility();
         }
       },
       onExit: (evt) {
         if (isOhos) {
-          _ohosMouseInside = false;
+          // Do not unhide the system black pointer on exit/edge jitter.
           _syncOhosPointerVisibility();
         }
       },
@@ -963,9 +969,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           if (!inputModel.isPhysicalMouse.value) {
             inputModel.isPhysicalMouse.value = true;
           }
-          _syncOhosPointerVisibility();
-        } else if (isOhos && evt.kind == PointerDeviceKind.touch) {
-          _ohosMouseInside = false;
+          _ohosPointerHidden = false;
           _syncOhosPointerVisibility();
         }
       },
