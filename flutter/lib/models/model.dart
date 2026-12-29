@@ -3259,6 +3259,8 @@ class CursorModel with ChangeNotifier {
   String _id = "-1";
   // Whether each shape id looks like a text (I-beam) cursor.
   final _textCursorMap = <String, bool>{};
+  final _ohosCursorRgba = <String, Tuple5<Uint8List, int, int, int, int>>{};
+  String? _lastOhosCustomCursorId;
   bool _isTextCursor = false;
   String? _lastNotifiedShapeId;
   /// Bumped whenever the shape in use changes (not on position updates), so
@@ -3696,6 +3698,9 @@ class CursorModel with ChangeNotifier {
     final generation = _generation;
     if (_unavailable == id) _unavailable = null;
     _textCursorMap[id] = looksLikeTextCursor(rgba, width, height);
+    if (isOhos && width > 0 && height > 0 && width <= 256 && height <= 256) {
+      _ohosCursorRgba[id] = Tuple5(rgba, width, height, hotxInt, hotyInt);
+    }
     debugPrint('cursorData id=$id ${width}x$height text=${_textCursorMap[id]}');
     final hotx = hotxInt.toDouble();
     final hoty = hotyInt.toDouble();
@@ -3939,6 +3944,16 @@ class CursorModel with ChangeNotifier {
     _updateCurData();
   }
 
+  void syncOhosCustomCursor({bool force = false}) {
+    if (!isOhos) return;
+    final data = _ohosCursorRgba[_id];
+    if (data == null) return;
+    if (!force && _lastOhosCustomCursorId == _id) return;
+    _lastOhosCustomCursorId = _id;
+    unawaited(platformFFI.setCustomCursor(
+        data.item2, data.item3, data.item4, data.item5, data.item1));
+  }
+
   bool _updateCurData() {
     final previous = _cache;
     _isTextCursor = _textCursorMap[_id] ?? false;
@@ -3969,6 +3984,7 @@ class CursorModel with ChangeNotifier {
       _lastNotifiedShapeId = _id;
       textCursorVersion.value++;
     }
+    syncOhosCustomCursor();
     return tmp != null || cache != null;
   }
 

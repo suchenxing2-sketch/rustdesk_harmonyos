@@ -560,6 +560,27 @@ class PlatformFFI {
     } catch (_) {}
   }
 
+  Future<void> setCustomCursor(
+      int width, int height, int hotX, int hotY, Uint8List rgba) async {
+    if (!isOhos) return;
+    try {
+      await _toOhosChannel.invokeMethod<void>('setCustomCursor', {
+        'width': width,
+        'height': height,
+        'hotX': hotX,
+        'hotY': hotY,
+        'rgba': rgba,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> clearCustomCursor() async {
+    if (!isOhos) return;
+    try {
+      await _toOhosChannel.invokeMethod<void>('clearCustomCursor');
+    } catch (_) {}
+  }
+
   /// Native fullscreen for the main window or a 2in1 session window.
   Future<void> setFullscreen(bool enabled) async {
     if (!isOhos) return;

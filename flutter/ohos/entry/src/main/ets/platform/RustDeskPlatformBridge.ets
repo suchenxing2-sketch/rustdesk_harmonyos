@@ -5,6 +5,7 @@ import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { i18n } from '@kit.LocalizationKit';
 import { display, window } from '@kit.ArkUI';
 import { inputDevice, pointer } from '@kit.InputKit';
+import { image } from '@kit.ImageKit';
 import { fileIo, fileUri, picker } from '@kit.CoreFileKit';
 import {
   AbilityAware,
@@ -43,16 +44,10 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
   private pointerHidden: boolean = false;
   private keepPointerHidden: boolean = false;
   private lastPointerEnforceMs: number = 0;
+  private customCursorPixelMap: image.PixelMap | null = null;
   private focusWindow: window.Window | null = null;
   private mouseDeltaBridgeLogCount: number = 0;
   private readonly onMouseRawDelta = (dx: number, dy: number): void => {
-    if (this.keepPointerHidden) {
-      const now = Date.now();
-      if (now - this.lastPointerEnforceMs >= 120) {
-        this.lastPointerEnforceMs = now;
-        this.enforcePointerHidden();
-      }
-    }
     if (this.mouseDeltaBridgeLogCount < 3) {
       console.warn(`ReskBridgeDelta #${this.mouseDeltaBridgeLogCount}: dx=${dx} dy=${dy} hasChannel=${this.channel !== null}`);
       this.mouseDeltaBridgeLogCount++;
@@ -396,6 +391,25 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
           result.success(null);
           return;
         }
+        case 'setCustomCursor':
+          this.withMainWindow(result, async (mainWindow: window.Window): Promise<Object | null> => {
+            const width = (call.argument('width') as number | null) ?? 0;
+            const height = (call.argument('height') as number | null) ?? 0;
+            const hotX = (call.argument('hotX') as number | null) ?? 0;
+            const hotY = (call.argument('hotY') as number | null) ?? 0;
+            const rgba = call.argument('rgba') as Uint8Array | null;
+            if (rgba !== null && width > 0 && height > 0) {
+              this.applyCustomCursor(mainWindow, width, height, hotX, hotY, rgba);
+            }
+            return null;
+          });
+          return;
+        case 'clearCustomCursor':
+          this.withMainWindow(result, async (mainWindow: window.Window): Promise<Object | null> => {
+            this.clearCustomCursor(mainWindow);
+            return null;
+          });
+          return;
         case 'setFullscreen':
           this.withMainWindow(result, async (mainWindow: window.Window): Promise<Object | null> => {
             const enabled = (call.argument('enabled') as boolean | null) ?? false;
@@ -971,6 +985,56 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
     }
   }
 
+  private applyCustomCursor(
+    mainWindow: window.Window,
+    width: number,
+    height: number,
+    hotX: number,
+    hotY: number,
+    rgba: Uint8Array,
+  ): void {
+    try {
+      const expectedLen = width * height * 4;
+      if (rgba.byteLength < expectedLen || width > 256 || height > 256) {
+        return;
+      }
+      const copy = rgba.slice(0, expectedLen);
+      const pixelMap = image.createPixelMapSync(copy.buffer, {
+        size: { width, height },
+        pixelFormat: image.PixelMapFormat.RGBA_8888,
+        alphaType: image.AlphaType.UNPREMUL,
+      });
+      const windowId = mainWindow.getWindowProperties().id;
+      const fx = Math.max(0, Math.min(width - 1, Math.round(hotX)));
+      const fy = Math.max(0, Math.min(height - 1, Math.round(hotY)));
+      pointer.setCustomCursorSync(windowId, pixelMap, fx, fy);
+      pointer.setPointerVisibleSync(true);
+      this.pointerHidden = false;
+      this.keepPointerHidden = false;
+      if (this.customCursorPixelMap !== null) {
+        this.customCursorPixelMap.release().catch(() => {
+        });
+      }
+      this.customCursorPixelMap = pixelMap;
+    } catch (error) {
+      console.error(`RustDesk applyCustomCursor failed: ${this.errorMessage(error)}`);
+    }
+  }
+
+  private clearCustomCursor(mainWindow: window.Window): void {
+    try {
+      const windowId = mainWindow.getWindowProperties().id;
+      pointer.setPointerStyleSync(windowId, { id: pointer.PointerStyle.DEFAULT });
+    } catch (error) {
+      console.error(`RustDesk clearCustomCursor failed: ${this.errorMessage(error)}`);
+    }
+    if (this.customCursorPixelMap !== null) {
+      this.customCursorPixelMap.release().catch(() => {
+      });
+      this.customCursorPixelMap = null;
+    }
+  }
+
   private setPointerVisible(visible: boolean): void {
     const nextHidden = !visible;
     this.keepPointerHidden = nextHidden;
@@ -980,15 +1044,6 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
       this.pointerHidden = nextHidden;
     } catch (error) {
       console.error(`RustDesk setPointerVisible(${visible}) failed: ${this.errorMessage(error)}`);
-    }
-    // Disable/restore HarmonyOS cursor-hover title & dock hot zones alongside
-    // pointer hiding so the invisible system pointer moving near edges never
-    // pops up system bars or the black cursor during remote desktop use.
-    if (this.abilityContext !== null) {
-      window.getLastWindow(this.abilityContext)
-        .then((mainWindow: window.Window) => this.setHoverBarsEnabled(mainWindow, visible))
-        .catch(() => {
-        });
     }
   }
 

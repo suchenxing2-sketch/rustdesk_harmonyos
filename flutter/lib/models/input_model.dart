@@ -458,8 +458,10 @@ class InputModel {
 
   // mouse
   final isPhysicalMouse = false.obs;
-  // In-app damping for Bluetooth mouse on HarmonyOS (leaves system pointer speed unchanged).
-  static const double _kOhosMouseDamping = 0.85;
+  // Plan C on HarmonyOS: keep remote cursor strictly 1:1 with the OS pointer
+  // (driven by native pointer.setCustomCursorSync) so there is zero drift,
+  // zero black-arrow mismatch, and zero false edge hot-zone triggers.
+  static const double _kOhosMouseDamping = 1.0;
   // Cap per-event damped delta to prevent accumulated edge/acceleration spikes.
   static const double _kOhosMouseMaxRawDelta = 24.0;
   int _ohosRawDeltaLogCount = 0;
@@ -1986,39 +1988,12 @@ class InputModel {
   }
 
   void _handleOhosRawMouseDelta(double dx, double dy) {
+    // Plan C keeps the remote pointer strictly 1:1 with the HarmonyOS system
+    // pointer rendered via pointer.setCustomCursorSync.
     if (!isPhysicalMouse.value) {
-      // Recover physical mouse mode immediately when hardware mouse moves
-      // after a touch tap instead of dropping moves and subsequent clicks.
       isPhysicalMouse.value = true;
     }
-    if (isViewOnly && !showMyCursor) return;
-    if (_relativeMouse.enabled.value) return;
-    if (_ohosLastUsableSize.width <= 0 || _ohosLastUsableSize.height <= 0) {
-      _updateOhosUsableSizeFromCurrentView();
-    }
-    final size = _ohosLastUsableSize;
-    if (size.width <= 0 || size.height <= 0) return;
-    final dampedLast = _ohosDampedMousePos ?? _ohosRawMouseLast ?? Offset(size.width / 2, size.height / 2);
-    _pointerInsideImage = true;
-    _ohosUsingRawDelta = true;
-    final clampedDx = dx.clamp(-_kOhosMouseMaxRawDelta, _kOhosMouseMaxRawDelta);
-    final clampedDy = dy.clamp(-_kOhosMouseMaxRawDelta, _kOhosMouseMaxRawDelta);
-    if (_ohosRawDeltaLogCount < 5) {
-      _ohosRawDeltaLogCount++;
-      debugPrint(
-          '[resk-mouse] rawDelta#$_ohosRawDeltaLogCount dx=$dx->$clampedDx dy=$dy->$clampedDy damping=$_kOhosMouseDamping size=$size');
-    }
-    final next = Offset(
-      (dampedLast.dx + clampedDx * _kOhosMouseDamping).clamp(0.0, size.width),
-      (dampedLast.dy + clampedDy * _kOhosMouseDamping).clamp(0.0, size.height),
-    );
-    if (next == dampedLast) return;
-    _ohosDampedMousePos = next;
-    handleMouse(
-      {'buttons': _lastButtons, 'type': _kMouseEventMove},
-      next,
-      edgeScroll: useEdgeScroll,
-    );
+    return;
   }
 
   Offset _applyOhosMouseDamping(Offset rawPos, Size viewSize) {

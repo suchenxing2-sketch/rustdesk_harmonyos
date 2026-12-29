@@ -247,6 +247,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       gFFI.ffiModel.removeListener(_syncOhosLandscapeMultiWindow);
       gFFI.canvasModel.removeListener(_syncOhosLandscapeMultiWindow);
       unawaited(platformFFI.setLandscapeMultiWindow(false));
+      unawaited(platformFFI.clearCustomCursor());
       unawaited(platformFFI.setPointerVisible(true));
       _ohosPointerHidden = false;
     } else {
@@ -302,11 +303,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       _disableOhosImePreviewText();
       _ohosPointerHidden = false;
       _syncOhosPointerVisibility();
+      gFFI.cursorModel.syncOhosCustomCursor(force: true);
     } else if (isOhos &&
         (state == AppLifecycleState.inactive ||
             state == AppLifecycleState.paused ||
             state == AppLifecycleState.detached)) {
       _ohosPointerHidden = false;
+      unawaited(platformFFI.clearCustomCursor());
       unawaited(platformFFI.setPointerVisible(true));
     }
   }
@@ -948,19 +951,19 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   void _syncOhosPointerVisibility() {
     if (!isOhos) return;
-    // Keep the HarmonyOS system black pointer hidden for the entire active
-    // remote session whenever the remote white cursor is painted, regardless
-    // of edge jitter or touch taps. It is restored on dispose or background.
-    final shouldHide = showCursorPaint;
-    if (shouldHide == _ohosPointerHidden) return;
-    _ohosPointerHidden = shouldHide;
-    unawaited(platformFFI.setPointerVisible(!shouldHide));
+    // Plan C: keep the native pointer visible and render the remote Windows
+    // cursor shape directly via pointer.setCustomCursorSync.
+    if (_ohosPointerHidden) {
+      _ohosPointerHidden = false;
+      unawaited(platformFFI.setPointerVisible(true));
+    }
+    gFFI.cursorModel.syncOhosCustomCursor();
   }
 
   Widget getRawPointerAndKeyBody(Widget child) {
     final ffiModel = Provider.of<FfiModel>(context);
     return RawPointerMouseRegion(
-      cursor: (isOhos || ffiModel.keyboard)
+      cursor: (!isOhos && ffiModel.keyboard)
           ? SystemMouseCursors.none
           : MouseCursor.defer,
       onEnter: (evt) {
@@ -1168,7 +1171,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                   (_showEdit || chatKeyboardRequested),
               showGestureHelp: _showGestureHelp);
         }),
-        if (showCursorPaint) CursorPaint(widget.id),
+        if (showCursorPaint &&
+            !(isOhos && inputModel.isPhysicalMouse.value))
+          CursorPaint(widget.id),
         // HarmonyOS drops the virtual mouse: fingers operate like a phone and
         // a physical mouse has its own pointer path.
         if (gFFI.ffiModel.touchMode && !gFFI.ffiModel.touchOnlyMode)
