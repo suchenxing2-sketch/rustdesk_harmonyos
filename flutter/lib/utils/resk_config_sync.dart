@@ -167,6 +167,11 @@ class ReskConfigSync with WidgetsBindingObserver {
   Timer? _timer;
   ReskAppliedMark? _lastAppliedMark;
 
+  // Keep a pending version separate from the committed native relay mark.
+  // A stale CDN copy must not replace a newer publication after a session
+  // deferral or a failed write, nor turn a retry into a 5-minute wait.
+  ReskAppliedMark? _pendingMark;
+
   void start() {
     if (!_isOhos() || _started) return;
     _started = true;
@@ -212,7 +217,9 @@ class ReskConfigSync with WidgetsBindingObserver {
     var ok = false;
     try {
       final cfg = await _fetchConfig();
+      _pendingMark = ReskAppliedMark(cfg.revision, reskConfigFingerprint(cfg));
       await _applyConfig(cfg);
+      _pendingMark = null;
       ok = true;
     } on _ReskDeferredUpdate catch (e) {
       debugPrint('[resk-sync] update $e');
@@ -257,6 +264,13 @@ class ReskConfigSync with WidgetsBindingObserver {
           throw StateError(
               'revision ${cfg.revision} was already applied with unknown content');
         }
+        final pendingStatus = reskVersionStatus(cfg, _pendingMark);
+        if (pendingStatus == ReskVersionStatus.stale ||
+            pendingStatus == ReskVersionStatus.conflict) {
+          throw StateError(
+              'revision ${cfg.revision} rejected against pending revision '
+              '${_pendingMark?.revision}');
+        }
         return cfg;
       } catch (e) {
         lastError = e;
@@ -284,15 +298,23 @@ class ReskConfigSync with WidgetsBindingObserver {
   Future<void> _persistMark(ReskServerConfig cfg) async {
     final mark = ReskAppliedMark(cfg.revision, reskConfigFingerprint(cfg),
         updatedAt: cfg.updatedAt);
-    _lastAppliedMark = mark;
-    try {
-      final encoded = mark.encode();
-      if (_platform.getLocalOption(kReskSyncAppliedOption) != encoded) {
+    // The OHOS native relay path reads this option directly. A successful
+    // setOption batch alone cannot make a cloud profile usable.
+    final encoded = mark.encode();
+    if (_platform.getLocalOption(kReskSyncAppliedOption) != encoded) {
+      try {
         await _platform.setLocalOption(kReskSyncAppliedOption, encoded);
+      } catch (_) {
+        // A failed reply can arrive after the native write has committed.
+        if (_platform.getLocalOption(kReskSyncAppliedOption) != encoded) {
+          rethrow;
+        }
       }
-    } catch (e) {
-      debugPrint('[resk-sync] persist applied revision failed: $e');
+      if (_platform.getLocalOption(kReskSyncAppliedOption) != encoded) {
+        throw StateError('applied revision read-back mismatch');
+      }
     }
+    _lastAppliedMark = mark;
   }
 
   ReskCurrentOptions _readOptions() => ReskCurrentOptions(
@@ -345,6 +367,7 @@ class ReskConfigSync with WidgetsBindingObserver {
         throw StateError(
             'verification failed after applying revision ${cfg.revision}');
       }
+      await _persistMark(cfg);
     } catch (e) {
       final partial = _readOptions();
       if (issued > 0 || !partial.sameAs(cur)) {
@@ -353,7 +376,6 @@ class ReskConfigSync with WidgetsBindingObserver {
       rethrow;
     }
 
-    await _persistMark(cfg);
     debugPrint('[resk-sync] applied revision ${cfg.revision} '
         'mode=${cfg.mode} writes=${writes.length} restarts=${restartKeys.length}');
 
