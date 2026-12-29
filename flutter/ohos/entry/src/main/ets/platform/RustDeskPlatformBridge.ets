@@ -700,13 +700,21 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
     }
   }
 
+  private async setHoverBarsEnabled(mainWindow: window.Window, enabled: boolean): Promise<void> {
+    try {
+      await mainWindow.setTitleAndDockHoverShown(enabled, enabled);
+    } catch (_) {
+    }
+  }
+
   /// Fullscreen on a 2in1 also has to hide the desktop dock: only the immersive
   /// presentation does that, and the shell only keeps it while the window is maximized.
   private async enterImmersive(mainWindow: window.Window): Promise<void> {
-    await mainWindow.maximize(window.MaximizePresentation.ENTER_IMMERSIVE);
+    await mainWindow.maximize(window.MaximizePresentation.ENTER_IMMERSIVE_DISABLE_TITLE_AND_DOCK_HOVER);
     await mainWindow.setWindowLayoutFullScreen(true);
     mainWindow.setWindowDecorVisible(false);
     await this.setSystemBarsVisible(mainWindow, false);
+    await this.setHoverBarsEnabled(mainWindow, false);
     this.observeWindowStatus(mainWindow);
   }
 
@@ -718,9 +726,10 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
     try {
       mainWindow.on('windowStatusChange', (status: window.WindowStatusType) => {
         if (status === window.WindowStatusType.MAXIMIZE && this.immersiveRequested) {
-          mainWindow.maximize(window.MaximizePresentation.ENTER_IMMERSIVE)
+          mainWindow.maximize(window.MaximizePresentation.ENTER_IMMERSIVE_DISABLE_TITLE_AND_DOCK_HOVER)
             .catch((error: Error) => console.error(
               `RustDesk immersive re-entry failed: ${this.errorMessage(error)}`));
+          this.setHoverBarsEnabled(mainWindow, false);
         }
       });
     } catch (error) {
@@ -931,6 +940,15 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
       this.pointerHidden = nextHidden;
     } catch (error) {
       console.error(`RustDesk setPointerVisible(${visible}) failed: ${this.errorMessage(error)}`);
+    }
+    // Disable/restore HarmonyOS cursor-hover title & dock hot zones alongside
+    // pointer hiding so the invisible system pointer moving near edges never
+    // pops up system bars or the black cursor during remote desktop use.
+    if (this.abilityContext !== null) {
+      window.getLastWindow(this.abilityContext)
+        .then((mainWindow: window.Window) => this.setHoverBarsEnabled(mainWindow, visible))
+        .catch(() => {
+        });
     }
   }
 
