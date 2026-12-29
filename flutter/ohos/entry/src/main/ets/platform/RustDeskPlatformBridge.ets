@@ -4,7 +4,7 @@ import { deviceInfo } from '@kit.BasicServicesKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { i18n } from '@kit.LocalizationKit';
 import { display, window } from '@kit.ArkUI';
-import { pointer } from '@kit.InputKit';
+import { inputDevice, pointer } from '@kit.InputKit';
 import { fileIo, fileUri, picker } from '@kit.CoreFileKit';
 import {
   AbilityAware,
@@ -59,6 +59,38 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
     }
     this.channel?.invokeMethod('onMouseRawDelta', [dx, dy]);
   };
+  private readonly onInputDeviceChange = (_listener: inputDevice.DeviceListener): void => {
+    this.emitInputDeviceState();
+  };
+
+  private emitInputDeviceState(): void {
+    inputDevice.getDeviceIds()
+      .then((ids: Array<number>) => {
+        let hasKeyboard = false;
+        let hasMouse = false;
+        for (const id of ids) {
+          try {
+            const kt = inputDevice.getKeyboardTypeSync(id);
+            if (kt === inputDevice.KeyboardType.ALPHABETIC_KEYBOARD ||
+              kt === inputDevice.KeyboardType.DIGITAL_KEYBOARD) {
+              hasKeyboard = true;
+            }
+          } catch (_) {
+          }
+          try {
+            const info = inputDevice.getDeviceInfoSync(id);
+            if (info.sources.includes('mouse')) {
+              hasMouse = true;
+            }
+          } catch (_) {
+          }
+        }
+        this.channel?.invokeMethod('onInputDeviceState', [hasKeyboard, hasMouse]);
+      })
+      .catch(() => {
+      });
+  }
+
   private readonly onWindowEvent = (event: window.WindowEventType): void => {
     if (event === window.WindowEventType.WINDOW_ACTIVE) {
       if (this.keepPointerHidden) {
@@ -164,9 +196,17 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
   onAttachedToAbility(binding: AbilityPluginBinding): void {
     this.abilityContext = binding.getAbility().context;
     this.abilityContext.eventHub.on('EVENT_OHOS_MOUSE_DELTA', this.onMouseRawDelta);
+    try {
+      inputDevice.on('change', this.onInputDeviceChange);
+    } catch (_) {
+    }
   }
 
   onDetachedFromAbility(): void {
+    try {
+      inputDevice.off('change', this.onInputDeviceChange);
+    } catch (_) {
+    }
     this.abilityContext?.eventHub.off('EVENT_OHOS_MOUSE_DELTA', this.onMouseRawDelta);
     this.stopObservingWindowFocus();
     this.setPointerVisible(true);

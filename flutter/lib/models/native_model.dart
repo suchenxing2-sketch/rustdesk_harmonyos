@@ -89,6 +89,7 @@ class PlatformFFI {
   final _toOhosChannel =
       const MethodChannel('com.carriez.flutter_hbb/platform');
   void Function(double dx, double dy)? onOhosMouseRawDelta;
+  void Function(bool hasKeyboard, bool hasMouse)? onOhosInputDeviceState;
   int _ohosRawDeltaLogCount = 0;
 
   RustdeskImpl get ffiBind => _ffiBind;
@@ -624,6 +625,14 @@ class PlatformFFI {
                 '[resk-native] onMouseRawDelta#$_ohosRawDeltaLogCount dx=$dx dy=$dy hasCb=${onOhosMouseRawDelta != null}');
           }
           onOhosMouseRawDelta?.call(dx, dy);
+        }
+        return true;
+      case 'onInputDeviceState':
+        if (call.arguments is List && (call.arguments as List).length >= 2) {
+          final args = call.arguments as List;
+          final hasKeyboard = args[0] == true;
+          final hasMouse = args[1] == true;
+          onOhosInputDeviceState?.call(hasKeyboard, hasMouse);
         }
         return true;
       default:

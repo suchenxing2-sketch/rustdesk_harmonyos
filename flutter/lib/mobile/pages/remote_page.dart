@@ -117,7 +117,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   // soft keyboard up, a tap elsewhere puts it away. A physical mouse or
   // keyboard keeps the desktop way of working.
   static const _kTapKeyboardDelay = Duration(milliseconds: 200);
-  static const _kPhysicalKeyboardWindow = Duration(minutes: 2);
+  static const _kPhysicalKeyboardWindow = Duration(seconds: 15);
   Timer? _tapKeyboardTimer;
   int _tapSeq = 0;
   DateTime? _lastHardwareKeyAt;
@@ -177,6 +177,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         keyboardVisibilityController.onChange.listen(onSoftKeyboardChanged);
     if (isOhos) {
       _mobileFocusNode.addListener(_onOhosSoftKeyboardFocusChanged);
+      platformFFI.onOhosInputDeviceState = _onOhosInputDeviceState;
       ohosMiniWindow.addListener(_onOhosMiniWindowChanged);
       gFFI.ffiModel.addListener(_syncOhosLandscapeMultiWindow);
       gFFI.canvasModel.addListener(_syncOhosLandscapeMultiWindow);
@@ -239,6 +240,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     HardwareKeyboard.instance.removeHandler(_handleLocalKeyEvent);
     if (isOhos) {
       _mobileFocusNode.removeListener(_onOhosSoftKeyboardFocusChanged);
+      if (platformFFI.onOhosInputDeviceState == _onOhosInputDeviceState) {
+        platformFFI.onOhosInputDeviceState = null;
+      }
       ohosMiniWindow.removeListener(_onOhosMiniWindowChanged);
       gFFI.ffiModel.removeListener(_syncOhosLandscapeMultiWindow);
       gFFI.canvasModel.removeListener(_syncOhosLandscapeMultiWindow);
@@ -928,6 +932,18 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     return handleMobileLocalKeyEvent(event,
         remoteFocused: _physicalFocusNode.hasPrimaryFocus,
         inputModel: inputModel);
+  }
+
+  void _onOhosInputDeviceState(bool hasKeyboard, bool hasMouse) {
+    if (!mounted) return;
+    if (!hasKeyboard && _lastHardwareKeyAt != null) {
+      _lastHardwareKeyAt = null;
+      _overlayRevision.value++;
+    }
+    if (!hasMouse && inputModel.isPhysicalMouse.value) {
+      inputModel.isPhysicalMouse.value = false;
+      _overlayRevision.value++;
+    }
   }
 
   void _syncOhosPointerVisibility() {
