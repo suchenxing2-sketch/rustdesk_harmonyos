@@ -1882,6 +1882,10 @@ class InputModel {
         isPhysicalMouse.value = false;
         _resetOhosMouseDamping();
       }
+    } else if (isOhos && !isPhysicalMouse.value) {
+      // Recover physical mouse mode immediately on mouse press so clicks
+      // after a touch tap are never silently dropped.
+      isPhysicalMouse.value = true;
     }
     if (isPhysicalMouse.value) {
       // In relative mouse mode, send button events without position.
@@ -1983,12 +1987,9 @@ class InputModel {
 
   void _handleOhosRawMouseDelta(double dx, double dy) {
     if (!isPhysicalMouse.value) {
-      if (_ohosRawDeltaDropLogCount < 3) {
-        _ohosRawDeltaDropLogCount++;
-        debugPrint(
-            '[resk-mouse] drop#$_ohosRawDeltaDropLogCount phys=false dx=$dx dy=$dy');
-      }
-      return;
+      // Recover physical mouse mode immediately when hardware mouse moves
+      // after a touch tap instead of dropping moves and subsequent clicks.
+      isPhysicalMouse.value = true;
     }
     if (isViewOnly && !showMyCursor) return;
     if (_relativeMouse.enabled.value) return;
@@ -1997,15 +1998,7 @@ class InputModel {
     }
     final size = _ohosLastUsableSize;
     if (size.width <= 0 || size.height <= 0) return;
-    final dampedLast = _ohosDampedMousePos ?? _ohosRawMouseLast;
-    if (dampedLast == null) {
-      if (_ohosRawDeltaDropLogCount < 3) {
-        _ohosRawDeltaDropLogCount++;
-        debugPrint(
-            '[resk-mouse] drop#$_ohosRawDeltaDropLogCount noAnchor size=$size dx=$dx dy=$dy');
-      }
-      return;
-    }
+    final dampedLast = _ohosDampedMousePos ?? _ohosRawMouseLast ?? Offset(size.width / 2, size.height / 2);
     _pointerInsideImage = true;
     _ohosUsingRawDelta = true;
     final clampedDx = dx.clamp(-_kOhosMouseMaxRawDelta, _kOhosMouseMaxRawDelta);
