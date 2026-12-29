@@ -1001,13 +1001,18 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
       const copy: Uint8Array = rgba.slice(0, expectedLen);
       const buffer: ArrayBuffer = copy.buffer.slice(copy.byteOffset, copy.byteOffset + expectedLen);
       const pixelMap = image.createPixelMapSync(buffer, {
+        editable: true,
         size: { width, height },
         pixelFormat: image.PixelMapFormat.RGBA_8888,
         alphaType: image.AlphaType.UNPREMUL,
       });
+      const cursorScale = 0.7;
+      pixelMap.scaleSync(cursorScale, cursorScale);
       const windowId = mainWindow.getWindowProperties().id;
-      const fx = Math.max(0, Math.min(width - 1, Math.round(hotX)));
-      const fy = Math.max(0, Math.min(height - 1, Math.round(hotY)));
+      const scaledW = Math.max(1, Math.round(width * cursorScale));
+      const scaledH = Math.max(1, Math.round(height * cursorScale));
+      const fx = Math.max(0, Math.min(scaledW - 1, Math.round(hotX * cursorScale)));
+      const fy = Math.max(0, Math.min(scaledH - 1, Math.round(hotY * cursorScale)));
       pointer.setCustomCursorSync(windowId, pixelMap, fx, fy);
       pointer.setPointerVisibleSync(true);
       this.pointerHidden = false;
