@@ -121,6 +121,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Timer? _tapKeyboardTimer;
   int _tapSeq = 0;
   DateTime? _lastHardwareKeyAt;
+  bool _ohosPhysicalKeyboardConnected = false;
 
   // The OHOS remote body sits inside an Overlay whose entries are fixed at the
   // first build, so setState alone never rebuilds it. Every setState bumps this
@@ -178,6 +179,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     if (isOhos) {
       _mobileFocusNode.addListener(_onOhosSoftKeyboardFocusChanged);
       platformFFI.onOhosInputDeviceState = _onOhosInputDeviceState;
+      _refreshOhosInputDeviceState();
       ohosMiniWindow.addListener(_onOhosMiniWindowChanged);
       gFFI.ffiModel.addListener(_syncOhosLandscapeMultiWindow);
       gFFI.canvasModel.addListener(_syncOhosLandscapeMultiWindow);
@@ -208,6 +210,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         registerSessionShortcutActions(gFFI);
         _registerMobileChatShortcut();
         registerToolbarShortcuts(context, widget.id, gFFI);
+        if (isOhos &&
+            !_showEdit &&
+            !gFFI.chatModel.inputNode.hasFocus &&
+            !_physicalFocusNode.hasPrimaryFocus) {
+          _physicalFocusNode.requestFocus();
+        }
       }
     });
     WidgetsBinding.instance.addObserver(this);
@@ -300,7 +308,16 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       trySyncClipboard();
-      _disableOhosImePreviewText();
+      if (isOhos) {
+        _refreshOhosInputDeviceState();
+        if (_showEdit && _mobileFocusNode.hasFocus) {
+          _disableOhosImePreviewText();
+        } else if (!gFFI.chatModel.inputNode.hasFocus) {
+          _physicalFocusNode.requestFocus();
+        }
+      } else {
+        _disableOhosImePreviewText();
+      }
       _ohosPointerHidden = false;
       _syncOhosPointerVisibility();
       gFFI.cursorModel.syncOhosCustomCursor(force: true);
@@ -697,8 +714,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     });
   }
 
-  /// True while a physical (external / Bluetooth) keyboard was used recently.
+  /// True while a physical (external / Bluetooth) keyboard is connected or was used recently.
   bool get _externalKeyboardActive {
+    if (isOhos && _ohosPhysicalKeyboardConnected) return true;
     final at = _lastHardwareKeyAt;
     return at != null &&
         DateTime.now().difference(at) < _kPhysicalKeyboardWindow;
@@ -937,8 +955,17 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         inputModel: inputModel);
   }
 
+  void _refreshOhosInputDeviceState() {
+    if (!isOhos) return;
+    platformFFI.getOhosInputDeviceState().then((state) {
+      if (!mounted || state == null || state.length < 2) return;
+      _onOhosInputDeviceState(state[0], state[1]);
+    });
+  }
+
   void _onOhosInputDeviceState(bool hasKeyboard, bool hasMouse) {
     if (!mounted) return;
+    _ohosPhysicalKeyboardConnected = hasKeyboard;
     if (!hasKeyboard && _lastHardwareKeyAt != null) {
       _lastHardwareKeyAt = null;
       _overlayRevision.value++;

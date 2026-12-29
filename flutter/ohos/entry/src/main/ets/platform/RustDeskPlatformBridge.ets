@@ -58,8 +58,8 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
     this.emitInputDeviceState();
   };
 
-  private emitInputDeviceState(): void {
-    inputDevice.getDeviceIds()
+  private readInputDeviceState(): Promise<Array<boolean>> {
+    return inputDevice.getDeviceIds()
       .then((ids: Array<number>) => {
         let hasKeyboard = false;
         let hasMouse = false;
@@ -80,7 +80,15 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
           } catch (_) {
           }
         }
-        this.channel?.invokeMethod('onInputDeviceState', [hasKeyboard, hasMouse]);
+        return [hasKeyboard, hasMouse];
+      })
+      .catch(() => [false, false]);
+  }
+
+  private emitInputDeviceState(): void {
+    this.readInputDeviceState()
+      .then((state: Array<boolean>) => {
+        this.channel?.invokeMethod('onInputDeviceState', state);
       })
       .catch(() => {
       });
@@ -458,6 +466,11 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
               console.error(`RustDesk openSystemSettings failed: ${this.errorMessage(error)}`);
               result.success(false);
             });
+          return;
+        case 'getInputDeviceState':
+          this.readInputDeviceState()
+            .then((state: Array<boolean>) => result.success(state))
+            .catch(() => result.success([false, false]));
           return;
         case 'disableImePreviewText':
           disableImePreviewText()

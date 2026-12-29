@@ -596,6 +596,18 @@ class PlatformFFI {
         .invokeMethod<void>('setLandscapeMultiWindow', {'enabled': enabled});
   }
 
+  Future<List<bool>?> getOhosInputDeviceState() async {
+    if (!isOhos) return null;
+    try {
+      final result = await _toOhosChannel
+          .invokeMethod<List<dynamic>>('getInputDeviceState');
+      if (result != null && result.length >= 2) {
+        return [result[0] == true, result[1] == true];
+      }
+    } catch (_) {}
+    return null;
+  }
+
   /// Flutter-OH hands the text an input method is still composing to Dart as
   /// ordinary text. Called once a text field has attached, this makes the
   /// input method compose in its own bar and send only what it commits.
