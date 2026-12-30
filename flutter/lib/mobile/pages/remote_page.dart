@@ -1526,6 +1526,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               controller: _ohosInkController,
               onSaveToGallery: () => _exportOhosInkSnapshot(toPc: false),
               onSendToPc: () => _exportOhosInkSnapshot(toPc: true),
+              onResetFit: () => gFFI.canvasModel.resetToFit(),
               onClose: () {
                 setState(() => _ohosInkEnabled = false);
                 _overlayRevision.value++;

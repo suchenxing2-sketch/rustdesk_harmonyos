@@ -71,6 +71,7 @@ class OhosInkOverlay extends StatefulWidget {
   final VoidCallback onClose;
   final Future<void> Function()? onSaveToGallery;
   final Future<void> Function()? onSendToPc;
+  final VoidCallback? onResetFit;
 
   const OhosInkOverlay({
     super.key,
@@ -78,6 +79,7 @@ class OhosInkOverlay extends StatefulWidget {
     required this.onClose,
     this.onSaveToGallery,
     this.onSendToPc,
+    this.onResetFit,
   });
 
   @override
@@ -374,6 +376,18 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
                                 if (mounted) setState(() => _saving = false);
                               }
                             },
+                          ),
+                        // Reset remote canvas zoom/pan back to fit screen
+                        if (widget.onResetFit != null)
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(
+                                minWidth: 32, minHeight: 32),
+                            tooltip: '复位画面',
+                            color: Colors.white,
+                            icon: const Icon(Icons.fit_screen, size: 19),
+                            onPressed: widget.onResetFit,
                           ),
                         // Close whiteboard mode
                         IconButton(
