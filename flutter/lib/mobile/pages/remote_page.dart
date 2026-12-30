@@ -32,6 +32,7 @@ import '../../utils/ohos_direct_transfer.dart';
 import '../../utils/ohos_session_window.dart';
 import '../widgets/dialog.dart';
 import '../widgets/custom_scale_widget.dart';
+import '../widgets/ohos_ink_overlay.dart';
 
 final initText = '1' * 1024;
 
@@ -101,6 +102,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   bool _ohosPointerHidden = false;
   bool _ohosMouseInside = false;
   bool _ohosDragSelectMode = false;
+  bool _ohosInkEnabled = false;
+  final OhosInkController _ohosInkController = OhosInkController();
   String _value = '';
   Orientation? _currentOrientation;
   Size? _lastOhosWindowSize;
@@ -281,6 +284,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       unawaited(platformFFI.setPointerVisible(true));
       unawaited(OhosCameraStreamController.stop());
       OhosDirectTransfer.stopPolling();
+      _ohosInkController.dispose();
       _ohosPointerHidden = false;
     } else {
       unawaited(bind.sessionClose(sessionId: sessionId));
@@ -1369,6 +1373,20 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
+              // Toggle local zero-latency whiteboard annotation overlay (Seewo-style).
+              if (isOhos)
+                IconButton(
+                  color: _ohosInkEnabled ? Colors.amberAccent : Colors.white,
+                  tooltip: _ohosInkEnabled ? '关闭批注画板' : '批注画板',
+                  icon: Icon(Icons.draw),
+                  onPressed: () {
+                    setState(() {
+                      _ohosInkEnabled = !_ohosInkEnabled;
+                      _showBar = false;
+                    });
+                    _overlayRevision.value++;
+                  },
+                ),
               // Open direct file/image transfer dialog (Pad/Phone <-> PC).
               if (isOhos)
                 IconButton(
@@ -1457,6 +1475,16 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         if (gFFI.ffiModel.touchMode && !gFFI.ffiModel.touchOnlyMode)
           FloatingMouse(
             ffi: gFFI,
+          ),
+        if (isOhos && _ohosInkEnabled)
+          Positioned.fill(
+            child: OhosInkOverlay(
+              controller: _ohosInkController,
+              onClose: () {
+                setState(() => _ohosInkEnabled = false);
+                _overlayRevision.value++;
+              },
+            ),
           ),
       ]);
 
