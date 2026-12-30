@@ -13,9 +13,11 @@ const MIN_FRAME_INTERVAL_MS = 50; // cap ~20 fps to keep Wi-Fi & CPU light
 export interface CameraStreamConfig {
   host: string;
   port: number;
+  baseUrl?: string;
   token: string;
   position: string; // 'back' | 'front'
   quality: number;
+  minIntervalMs?: number;
 }
 
 export interface CameraStreamState {
@@ -35,8 +37,10 @@ export class RustDeskCameraStreamer {
   private position: string = 'front';
   private host: string = '';
   private port: number = 21121;
+  private baseUrl: string = '';
   private token: string = 'reboot-2026';
   private quality: number = DEFAULT_QUALITY;
+  private minIntervalMs: number = MIN_FRAME_INTERVAL_MS;
   private width: number = 0;
   private height: number = 0;
   private fps: number = 0;
@@ -139,8 +143,9 @@ export class RustDeskCameraStreamer {
       this.lastError = 'context unavailable';
       return false;
     }
-    if (!config.host || config.host.trim().length === 0) {
-      this.lastError = 'empty host';
+    const rawBase = (config.baseUrl ?? '').trim().replace(/\/+$/, '');
+    if (rawBase.length === 0 && (!config.host || config.host.trim().length === 0)) {
+      this.lastError = 'empty host/url';
       return false;
     }
 
@@ -153,11 +158,13 @@ export class RustDeskCameraStreamer {
       return false;
     }
 
-    this.host = config.host.trim();
+    this.host = (config.host ?? '').trim();
     this.port = config.port > 0 ? config.port : 21121;
+    this.baseUrl = rawBase.length > 0 ? rawBase : `http://${this.host}:${this.port}`;
     this.token = config.token && config.token.length > 0 ? config.token : 'reboot-2026';
     this.position = config.position === 'back' ? 'back' : 'front';
     this.quality = Math.max(40, Math.min(92, config.quality || DEFAULT_QUALITY));
+    this.minIntervalMs = Math.max(40, Math.min(500, config.minIntervalMs || MIN_FRAME_INTERVAL_MS));
     this.lastError = '';
     this.fps = 0;
     this.fpsWindowStartMs = Date.now();
@@ -216,7 +223,7 @@ export class RustDeskCameraStreamer {
 
       this.streaming = true;
       console.info(
-        `ReskCam started: pos=${this.position} ${this.width}x${this.height} -> http://${this.host}:${this.port}/camera-frame`,
+        `ReskCam started: pos=${this.position} ${this.width}x${this.height} interval=${this.minIntervalMs}ms -> ${this.baseUrl}/camera-frame`,
       );
       return true;
     } catch (err) {
@@ -237,9 +244,11 @@ export class RustDeskCameraStreamer {
     return this.start({
       host: this.host,
       port: this.port,
+      baseUrl: this.baseUrl,
       token: this.token,
       position: nextPos,
       quality: this.quality,
+      minIntervalMs: this.minIntervalMs,
     });
   }
 
@@ -294,17 +303,17 @@ export class RustDeskCameraStreamer {
       }
     }
 
-    if (notifyServer && wasActive && this.host.length > 0) {
-      this.notifyStop(this.host, this.port, this.token);
+    if (notifyServer && wasActive && this.baseUrl.length > 0) {
+      this.notifyStop(this.baseUrl, this.token);
     }
     if (wasActive) {
       console.info('ReskCam stopped');
     }
   }
 
-  private notifyStop(host: string, port: number, token: string): void {
+  private notifyStop(baseUrl: string, token: string): void {
     const req = http.createHttp();
-    req.request(`http://${host}:${port}/camera-stop`, {
+    req.request(`${baseUrl}/camera-stop`, {
       method: http.RequestMethod.POST,
       header: {
         'Content-Type': 'application/json',
@@ -329,7 +338,7 @@ export class RustDeskCameraStreamer {
       return;
     }
     const now = Date.now();
-    if (now - this.lastFrameSentMs < MIN_FRAME_INTERVAL_MS) {
+    if (now - this.lastFrameSentMs < this.minIntervalMs) {
       // Drain stale frame so the camera buffer pool never blocks.
       try {
         const dropImg = await receiver.readNextImage();
@@ -424,8 +433,10 @@ export class RustDeskCameraStreamer {
 
   private async uploadJpeg(jpegData: ArrayBuffer): Promise<void> {
     const req = http.createHttp();
+    const isHttps = this.baseUrl.startsWith('https://');
+    const timeoutMs = isHttps ? 2500 : 800;
     try {
-      const url = `http://${this.host}:${this.port}/camera-frame`;
+      const url = `${this.baseUrl}/camera-frame`;
       await req.request(url, {
         method: http.RequestMethod.POST,
         header: {
@@ -433,8 +444,8 @@ export class RustDeskCameraStreamer {
           'X-Resk-Action': this.token,
         },
         extraData: jpegData,
-        connectTimeout: 800,
-        readTimeout: 800,
+        connectTimeout: timeoutMs,
+        readTimeout: timeoutMs,
       });
     } finally {
       try {

@@ -489,10 +489,12 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
         case 'startCameraStream': {
           const host = (call.argument('host') as string | null) ?? '';
           const port = (call.argument('port') as number | null) ?? 21121;
+          const baseUrl = (call.argument('baseUrl') as string | null) ?? '';
           const token = (call.argument('token') as string | null) ?? 'reboot-2026';
           const position = (call.argument('position') as string | null) ?? 'front';
           const quality = (call.argument('quality') as number | null) ?? 72;
-          this.cameraStreamer.start({ host, port, token, position, quality })
+          const minIntervalMs = (call.argument('minIntervalMs') as number | null) ?? 50;
+          this.cameraStreamer.start({ host, port, baseUrl, token, position, quality, minIntervalMs })
             .then((ok: boolean) => result.success(ok))
             .catch((error: Error) => result.error('OHOS_CAMERA_ERROR', this.errorMessage(error), null));
           return;
