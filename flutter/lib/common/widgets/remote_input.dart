@@ -63,7 +63,7 @@ Offset _lastSpecialHoldDragFocalPoint = Offset.zero;
 // with the mouse wheel (like scrolling on a phone). A mostly horizontal swipe
 // is ignored: finger operation has no mouse-pointer drag any more. A physical
 // mouse keeps its own pointer path (see RawPointerMouseRegion).
-enum _OneFingerSwipeMode { none, undecided, scroll, ignored }
+enum _OneFingerSwipeMode { none, undecided, scroll, scrollX, ignored }
 
 /// Shared latch set by the always-mounted OHOS 3-finger Listener in
 /// remote_page.dart so 1-finger, 2-finger, and 3-finger vertical recognizers
@@ -131,7 +131,8 @@ class _RawTouchGestureDetectorRegionState
   _OneFingerSwipeMode _oneFingerSwipeMode = _OneFingerSwipeMode.none;
   Offset _oneFingerSwipeStart = Offset.zero;
   Timer? _swipeFlingTimer;
-  double _swipeFlingVelocity = 0; // logical px/s along y
+  double _swipeFlingVelocity = 0; // logical px/s along active swipe axis
+  bool _swipeFlingHorizontal = false;
   int _swipeFlingLastMs = 0;
 
   // Workaround tap down event when two fingers are used to scale(mobile)
@@ -193,9 +194,25 @@ class _RawTouchGestureDetectorRegionState
     }
   }
 
-  void _startSwipeFling(double velocity) {
+  // Convert finger travel (logical px along x) into horizontal wheel notches.
+  // Positive dx (finger moves right) scrolls content with the finger, like a phone.
+  void _emitWheelXForDelta(double dx) {
+    if (dx == 0) return;
+    _mouseScrollIntegral += dx / _swipePixelsPerNotch;
+    while (_mouseScrollIntegral >= 1) {
+      _mouseScrollIntegral -= 1;
+      inputModel.scrollX(1);
+    }
+    while (_mouseScrollIntegral <= -1) {
+      _mouseScrollIntegral += 1;
+      inputModel.scrollX(-1);
+    }
+  }
+
+  void _startSwipeFling(double velocity, {bool horizontal = false}) {
     _stopSwipeFling();
     if (velocity.abs() < _kSwipeFlingMinVelocity) return;
+    _swipeFlingHorizontal = horizontal;
     _swipeFlingVelocity =
         velocity.clamp(-_kSwipeFlingMaxVelocity, _kSwipeFlingMaxVelocity);
     _swipeFlingLastMs = DateTime.now().millisecondsSinceEpoch;
@@ -209,12 +226,16 @@ class _RawTouchGestureDetectorRegionState
         _stopSwipeFling();
         return;
       }
-      _emitWheelForDelta(_swipeFlingVelocity * dt);
+      if (_swipeFlingHorizontal) {
+        _emitWheelXForDelta(_swipeFlingVelocity * dt);
+      } else {
+        _emitWheelForDelta(_swipeFlingVelocity * dt);
+      }
     });
   }
 
-  // Decide on the first real movement whether the swipe scrolls (vertical)
-  // or is ignored (horizontal). No button is ever pressed by a finger drag.
+  // Decide on the first real movement whether the swipe scrolls vertically
+  // or horizontally. No button is ever pressed by a finger drag.
   _OneFingerSwipeMode _resolveOneFingerSwipe(DragUpdateDetails d) {
     final total = d.localPosition - _oneFingerSwipeStart;
     if (total.distance < _kSwipeDecisionSlop) {
@@ -224,7 +245,8 @@ class _RawTouchGestureDetectorRegionState
       _oneFingerSwipeMode = _OneFingerSwipeMode.scroll;
       _mouseScrollIntegral = 0;
     } else {
-      _oneFingerSwipeMode = _OneFingerSwipeMode.ignored;
+      _oneFingerSwipeMode = _OneFingerSwipeMode.scrollX;
+      _mouseScrollIntegral = 0;
     }
     return _oneFingerSwipeMode;
   }
@@ -562,11 +584,17 @@ class _RawTouchGestureDetectorRegionState
       final mode = _resolveOneFingerSwipe(d);
       if (mode == _OneFingerSwipeMode.scroll) {
         _emitWheelForDelta(d.delta.dy);
+      } else if (mode == _OneFingerSwipeMode.scrollX) {
+        _emitWheelXForDelta(d.delta.dx);
       }
       return;
     }
     if (_oneFingerSwipeMode == _OneFingerSwipeMode.scroll) {
       _emitWheelForDelta(d.delta.dy);
+      return;
+    }
+    if (_oneFingerSwipeMode == _OneFingerSwipeMode.scrollX) {
+      _emitWheelXForDelta(d.delta.dx);
       return;
     }
     if (_oneFingerSwipeMode == _OneFingerSwipeMode.ignored) {
@@ -603,6 +631,10 @@ class _RawTouchGestureDetectorRegionState
     if (swipeMode == _OneFingerSwipeMode.scroll) {
       // Keep scrolling for a while after the finger lifts, like a phone fling.
       _startSwipeFling(d.velocity.pixelsPerSecond.dy);
+      return;
+    }
+    if (swipeMode == _OneFingerSwipeMode.scrollX) {
+      _startSwipeFling(d.velocity.pixelsPerSecond.dx, horizontal: true);
       return;
     }
     if (handleTouch) {
