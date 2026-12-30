@@ -817,13 +817,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             .clamp(edgeMarginRight, double.infinity);
         final maxBottom = (constraints.maxHeight - size - edgeMarginTop)
             .clamp(edgeMarginBottom, double.infinity);
-        // Default position: near top-center of main canvas (x ≈ 57.5%, y ≈ 8.5%).
-        final defaultRight = ((constraints.maxWidth - size) * 0.425)
-            .clamp(edgeMarginRight, maxRight);
-        final defaultBottom = (keyboardIsVisible
-                ? 51.0
-                : (constraints.maxHeight - size - constraints.maxHeight * 0.085))
-            .clamp(edgeMarginBottom, maxBottom);
+        // Default position: tucked flush in the very bottom-right corner
+        // right under the taskbar clock (right=4, bottom=2).
+        final defaultRight = edgeMarginRight;
+        final defaultBottom = keyboardIsVisible ? 51.0 : edgeMarginBottom;
 
         return ValueListenableBuilder<Offset?>(
           valueListenable: _ohosActionBtnOffset,
