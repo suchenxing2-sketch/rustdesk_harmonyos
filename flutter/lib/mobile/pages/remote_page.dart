@@ -1839,6 +1839,7 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
   var _more = true;
   var _fn = false;
   var _pin = false;
+  var _collapsed = false;
   final _keyboardVisibilityController = KeyboardVisibilityController();
   final _key = GlobalKey();
 
@@ -1942,6 +1943,10 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
                 },
               ),
           active: _more),
+      wrap(
+          '',
+          () => setState(() => _collapsed = true),
+          icon: Icons.keyboard_arrow_up),
     ];
     final fn = <Widget>[
       SizedBox(width: 9999),
@@ -2028,6 +2033,38 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
     Future.delayed(Duration(milliseconds: 500), () {
       _updateRect();
     });
+    if (_collapsed) {
+      return Align(
+        alignment: Alignment.topLeft,
+        child: Padding(
+          padding: EdgeInsets.only(
+            top: _keyboardVisibilityController.isVisible ? 20 : 6,
+            left: 8,
+          ),
+          child: Material(
+            key: _key,
+            color: const Color(0xAA000000),
+            borderRadius: BorderRadius.circular(14),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(14),
+              onTap: () => setState(() => _collapsed = false),
+              child: const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.keyboard, size: 14, color: Colors.white),
+                    SizedBox(width: 4),
+                    Icon(Icons.keyboard_arrow_down,
+                        size: 14, color: Colors.white),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
     return Container(
         key: _key,
         color: Color(0xAA000000),
