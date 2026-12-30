@@ -65,6 +65,11 @@ Offset _lastSpecialHoldDragFocalPoint = Offset.zero;
 // mouse keeps its own pointer path (see RawPointerMouseRegion).
 enum _OneFingerSwipeMode { none, undecided, scroll, ignored }
 
+/// Shared latch set by the always-mounted OHOS 3-finger Listener in
+/// remote_page.dart so 1-finger, 2-finger, and 3-finger vertical recognizers
+/// stay completely silent until all fingers leave the screen.
+bool ohosThreeFingerGestureLocked = false;
+
 class RawTouchGestureDetectorRegion extends StatefulWidget {
   final Widget child;
   final FFI ffi;
@@ -244,7 +249,10 @@ class _RawTouchGestureDetectorRegionState
             _lastTapDownPositionForMouseMode!.dy);
   }
 
+  bool get _ohosThreeFingerBlocked => isOhos && ohosThreeFingerGestureLocked;
+
   onTapDown(TapDownDetails d) async {
+    if (_ohosThreeFingerBlocked) return;
     _stopSwipeFling();
     lastDeviceKind = d.kind;
     _lastTapDownGlobalPosition = d.globalPosition;
@@ -263,6 +271,7 @@ class _RawTouchGestureDetectorRegionState
   onTapUp(TapUpDetails d) async {
     final TapDownDetails? lastTapDownDetails = _lastTapDownDetails;
     _lastTapDownDetails = null;
+    if (_ohosThreeFingerBlocked) return;
     if (isNotTouchBasedDevice()) {
       return;
     }
@@ -287,6 +296,7 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onTap() async {
+    if (_ohosThreeFingerBlocked) return;
     if (isNotTouchBasedDevice()) {
       return;
     }
@@ -307,6 +317,7 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onDoubleTapDown(TapDownDetails d) async {
+    if (_ohosThreeFingerBlocked) return;
     lastDeviceKind = d.kind;
     if (isNotTouchBasedDevice()) {
       return;
@@ -320,6 +331,7 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onDoubleTap() async {
+    if (_ohosThreeFingerBlocked) return;
     if (isNotTouchBasedDevice()) {
       return;
     }
@@ -537,6 +549,12 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onOneFingerPanUpdate(DragUpdateDetails d) async {
+    if (_ohosThreeFingerBlocked) {
+      _stopSwipeFling();
+      _oneFingerSwipeMode = _OneFingerSwipeMode.none;
+      _touchModePanStarted = false;
+      return;
+    }
     if (isNotTouchBasedDevice()) {
       return;
     }
@@ -572,6 +590,10 @@ class _RawTouchGestureDetectorRegionState
     final swipeMode = _oneFingerSwipeMode;
     _oneFingerSwipeMode = _OneFingerSwipeMode.none;
     _touchModePanStarted = false;
+    if (_ohosThreeFingerBlocked) {
+      _stopSwipeFling();
+      return;
+    }
     if (isNotTouchBasedDevice()) {
       return;
     }
@@ -613,6 +635,7 @@ class _RawTouchGestureDetectorRegionState
     // A second finger takes over: drop a pending one-finger swipe.
     _oneFingerSwipeMode = _OneFingerSwipeMode.none;
     _touchModePanStarted = false;
+    if (_ohosThreeFingerBlocked) return;
     if (isNotTouchBasedDevice()) {
       return;
     }
@@ -623,13 +646,11 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onTwoFingerScaleUpdate(ScaleUpdateDetails d) async {
-    if (isNotTouchBasedDevice()) {
+    if (_ohosThreeFingerBlocked || (isOhos && d.pointerCount >= 3)) {
+      _stopSwipeFling();
       return;
     }
-
-    // Actual 3-finger horizontal desktop switch is handled by an always-mounted
-    // raw touch Listener in remote_page.dart; suppress canvas pan/zoom here.
-    if (isOhos && d.pointerCount >= 3) {
+    if (isNotTouchBasedDevice()) {
       return;
     }
 
@@ -683,15 +704,17 @@ class _RawTouchGestureDetectorRegionState
       // No idea why we need to set the view style to "" here.
       // bind.sessionSetViewStyle(sessionId: sessionId, value: "");
     }
+    if (_ohosThreeFingerBlocked) return;
     if (!isSpecialHoldDragActive) {
       await inputModel.sendMouse('up', MouseButtons.left);
     }
   }
 
   get onHoldDragCancel => null;
-  get onThreeFingerVerticalDragUpdate => ffi.ffiModel.isPeerAndroid
-      ? null
-      : (d) {
+  get onThreeFingerVerticalDragUpdate =>
+      (ffi.ffiModel.isPeerAndroid || isOhos)
+          ? null
+          : (d) {
           _mouseScrollIntegral += d.delta.dy / 4;
           if (_mouseScrollIntegral > 1) {
             inputModel.scroll(1);

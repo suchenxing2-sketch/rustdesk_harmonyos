@@ -138,7 +138,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   final Map<int, Offset> _ohosTouchPoints = <int, Offset>{};
   Offset? _ohosThreeFingerStartCenter;
   bool _ohosThreeFingerTriggered = false;
-  static const double _kOhosThreeFingerSwipeThreshold = 55.0;
+  DateTime? _ohosLastDesktopSwitchAt;
+  static const double _kOhosThreeFingerSwipeThreshold = 60.0;
+  static const Duration _kOhosSwitchCooldown = Duration(milliseconds: 500);
 
   @override
   void setState(VoidCallback fn) {
@@ -252,6 +254,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     _tapKeyboardTimer = null;
     _overlayRevision.dispose();
     _ohosActionBtnOffset.dispose();
+    ohosThreeFingerGestureLocked = false;
     gFFI.cursorModel.textCursorVersion
         .removeListener(_onTextCursorShapeChanged);
     if (gFFI.ffiModel.onRemoteTap == _onRemoteTap) {
@@ -918,16 +921,20 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       onPointerDown: (e) {
         if (e.kind != PointerDeviceKind.touch) return;
         _ohosTouchPoints[e.pointer] = e.position;
-        if (_ohosTouchPoints.length == 3) {
-          _ohosThreeFingerStartCenter = _ohosTouchCenter();
-          _ohosThreeFingerTriggered = false;
+        if (_ohosTouchPoints.length >= 3) {
+          ohosThreeFingerGestureLocked = true;
+          if (_ohosThreeFingerStartCenter == null && !_ohosThreeFingerTriggered) {
+            _ohosThreeFingerStartCenter = _ohosTouchCenter();
+          }
         }
       },
       onPointerMove: (e) {
         if (e.kind != PointerDeviceKind.touch) return;
         if (!_ohosTouchPoints.containsKey(e.pointer)) return;
         _ohosTouchPoints[e.pointer] = e.position;
-        if (_ohosTouchPoints.length == 3 && !_ohosThreeFingerTriggered) {
+        if (_ohosTouchPoints.length == 3 &&
+            ohosThreeFingerGestureLocked &&
+            !_ohosThreeFingerTriggered) {
           final start = _ohosThreeFingerStartCenter;
           if (start == null) {
             _ohosThreeFingerStartCenter = _ohosTouchCenter();
@@ -935,8 +942,16 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           }
           final delta = _ohosTouchCenter() - start;
           if (delta.dx.abs() >= _kOhosThreeFingerSwipeThreshold &&
-              delta.dx.abs() > delta.dy.abs() * 1.3) {
+              delta.dx.abs() > delta.dy.abs() * 1.5) {
+            final now = DateTime.now();
+            final last = _ohosLastDesktopSwitchAt;
+            if (last != null && now.difference(last) < _kOhosSwitchCooldown) {
+              _ohosThreeFingerTriggered = true;
+              return;
+            }
+            _ohosLastDesktopSwitchAt = now;
             _ohosThreeFingerTriggered = true;
+            // Direction A: swipe left -> right desktop, swipe right -> left desktop.
             final toRight = delta.dx < 0;
             showToast(toRight ? '切换桌面 →' : '← 切换桌面');
             unawaited(() async {
@@ -951,17 +966,19 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       onPointerUp: (e) {
         if (e.kind != PointerDeviceKind.touch) return;
         _ohosTouchPoints.remove(e.pointer);
-        if (_ohosTouchPoints.length < 3) {
+        if (_ohosTouchPoints.isEmpty) {
           _ohosThreeFingerStartCenter = null;
           _ohosThreeFingerTriggered = false;
+          ohosThreeFingerGestureLocked = false;
         }
       },
       onPointerCancel: (e) {
         if (e.kind != PointerDeviceKind.touch) return;
         _ohosTouchPoints.remove(e.pointer);
-        if (_ohosTouchPoints.length < 3) {
+        if (_ohosTouchPoints.isEmpty) {
           _ohosThreeFingerStartCenter = null;
           _ohosThreeFingerTriggered = false;
+          ohosThreeFingerGestureLocked = false;
         }
       },
       child: child,
