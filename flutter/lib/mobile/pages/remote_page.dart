@@ -803,8 +803,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Widget _buildOhosDraggableActionButton(bool keyboardIsVisible) {
     final double size = keyboardIsVisible ? 39.0 : 28.0; // 70% of 56 / 40
     const double iconSize = 17.0; // ~70% of 24
-    final double defaultBottom = keyboardIsVisible ? 51.0 : 16.0;
-    const double defaultRight = 16.0;
     // Allow dragging all the way to the bottom edge (2px), while keeping a
     // slim 24px clearance from the left bezel so HarmonyOS edge-back doesn't
     // trap the button in the bottom-left corner.
@@ -819,6 +817,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             .clamp(edgeMarginRight, double.infinity);
         final maxBottom = (constraints.maxHeight - size - edgeMarginTop)
             .clamp(edgeMarginBottom, double.infinity);
+        // Default position: near top-center of main canvas (x ≈ 57.5%, y ≈ 8.5%).
+        final defaultRight = ((constraints.maxWidth - size) * 0.425)
+            .clamp(edgeMarginRight, maxRight);
+        final defaultBottom = (keyboardIsVisible
+                ? 51.0
+                : (constraints.maxHeight - size - constraints.maxHeight * 0.085))
+            .clamp(edgeMarginBottom, maxBottom);
 
         return ValueListenableBuilder<Offset?>(
           valueListenable: _ohosActionBtnOffset,
