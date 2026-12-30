@@ -133,6 +133,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   // Bottom-right offset (right, bottom) for the draggable OHOS action button.
   final ValueNotifier<Offset?> _ohosActionBtnOffset = ValueNotifier<Offset?>(null);
   Offset? _ohosActionBtnDownGlobal;
+  Offset? _ohosActionBtnDownOffset;
   bool _ohosActionBtnMoved = false;
   // Raw touch tracking for HarmonyOS 3-finger horizontal desktop switching.
   // Lives outside the physicalMouse branch so it works even with a BT mouse.
@@ -811,13 +812,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Widget _buildOhosDraggableActionButton(bool keyboardIsVisible) {
     final double size = keyboardIsVisible ? 39.0 : 28.0; // 70% of 56 / 40
     const double iconSize = 17.0; // ~70% of 24
-    // Allow dragging all the way to the bottom edge (2px), while keeping a
-    // slim 24px clearance from the left bezel so HarmonyOS edge-back doesn't
-    // trap the button in the bottom-left corner.
+    const double hitPadding = 8.0; // Expand touch target without enlarging visual circle
+    // Keep the button out of HarmonyOS left/right back-swipe and bottom
+    // home/dock gesture zones so it never gets stuck and un-draggable.
     const double edgeMarginLeft = 24.0;
-    const double edgeMarginRight = 4.0;
-    const double edgeMarginBottom = 2.0;
-    const double edgeMarginTop = 4.0;
+    const double edgeMarginRight = 24.0;
+    const double edgeMarginBottom = 22.0;
+    const double edgeMarginTop = 8.0;
 
     return Positioned.fill(
       child: LayoutBuilder(builder: (context, constraints) {
@@ -825,8 +826,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             .clamp(edgeMarginRight, double.infinity);
         final maxBottom = (constraints.maxHeight - size - edgeMarginTop)
             .clamp(edgeMarginBottom, double.infinity);
-        // Default position: tucked flush in the very bottom-right corner
-        // right under the taskbar clock (right=4, bottom=2).
+        // Default position: bottom-right corner, just outside system gesture edges.
         final defaultRight = edgeMarginRight;
         final defaultBottom = keyboardIsVisible ? 51.0 : edgeMarginBottom;
 
@@ -842,27 +842,28 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               fit: StackFit.expand,
               children: [
                 Positioned(
-                  right: currentRight,
-                  bottom: currentBottom,
+                  right: currentRight - hitPadding,
+                  bottom: currentBottom - hitPadding,
                   child: Listener(
                     behavior: HitTestBehavior.opaque,
                     onPointerDown: (e) {
                       _ohosActionBtnDownGlobal = e.position;
+                      _ohosActionBtnDownOffset =
+                          Offset(currentRight, currentBottom);
                       _ohosActionBtnMoved = false;
                     },
                     onPointerMove: (e) {
                       final down = _ohosActionBtnDownGlobal;
-                      if (down == null) return;
-                      if (!_ohosActionBtnMoved &&
-                          (e.position - down).distance < 4.0) {
+                      final base = _ohosActionBtnDownOffset;
+                      if (down == null || base == null) return;
+                      final totalDelta = e.position - down;
+                      if (!_ohosActionBtnMoved && totalDelta.distance < 4.0) {
                         return;
                       }
                       _ohosActionBtnMoved = true;
-                      final base = _ohosActionBtnOffset.value ??
-                          Offset(defaultRight, defaultBottom);
-                      final nextRight = (base.dx - e.delta.dx)
+                      final nextRight = (base.dx - totalDelta.dx)
                           .clamp(edgeMarginRight, maxRight);
-                      final nextBottom = (base.dy - e.delta.dy)
+                      final nextBottom = (base.dy - totalDelta.dy)
                           .clamp(edgeMarginBottom, maxBottom);
                       _ohosActionBtnOffset.value =
                           Offset(nextRight, nextBottom);
@@ -871,6 +872,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       final down = _ohosActionBtnDownGlobal;
                       final moved = _ohosActionBtnMoved;
                       _ohosActionBtnDownGlobal = null;
+                      _ohosActionBtnDownOffset = null;
                       _ohosActionBtnMoved = false;
                       if (down != null &&
                           !moved &&
@@ -880,21 +882,25 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     },
                     onPointerCancel: (_) {
                       _ohosActionBtnDownGlobal = null;
+                      _ohosActionBtnDownOffset = null;
                       _ohosActionBtnMoved = false;
                     },
-                    child: Material(
-                      type: MaterialType.circle,
-                      color: MyTheme.accent,
-                      elevation: 4,
-                      child: SizedBox(
-                        width: size,
-                        height: size,
-                        child: Icon(
-                          (keyboardIsVisible || _showGestureHelp)
-                              ? Icons.expand_more
-                              : Icons.expand_less,
-                          color: Colors.white,
-                          size: iconSize,
+                    child: Padding(
+                      padding: const EdgeInsets.all(hitPadding),
+                      child: Material(
+                        type: MaterialType.circle,
+                        color: MyTheme.accent,
+                        elevation: 4,
+                        child: SizedBox(
+                          width: size,
+                          height: size,
+                          child: Icon(
+                            (keyboardIsVisible || _showGestureHelp)
+                                ? Icons.expand_more
+                                : Icons.expand_less,
+                            color: Colors.white,
+                            size: iconSize,
+                          ),
                         ),
                       ),
                     ),
