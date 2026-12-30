@@ -1459,7 +1459,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   // also reach the canvas recognizers, which would send it to the remote as a mouse event.
   // The cursor and the touch-mode virtual mouse stay above the bar, as they were inside the canvas
   // stack. The mouse-mode virtual mouse stays inside the region: see getBodyForMobile.
-  Future<void> _saveOhosInkSnapshot() async {
+  Future<void> _exportOhosInkSnapshot({required bool toPc}) async {
     final boundary = _ohosInkCaptureKey.currentContext?.findRenderObject()
         as RenderRepaintBoundary?;
     if (boundary == null) {
@@ -1485,34 +1485,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     String p2(int v) => v.toString().padLeft(2, '0');
     final filename =
         'Resk批注_${now.year}${p2(now.month)}${p2(now.day)}_${p2(now.hour)}${p2(now.minute)}${p2(now.second)}.png';
-
-    final choice = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('保存批注图'),
-        content: const Text('请选择要保存的位置：'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(null),
-            child: const Text('取消'),
-          ),
-          TextButton.icon(
-            icon: const Icon(Icons.photo_library_outlined),
-            label: const Text('存入图库'),
-            onPressed: () => Navigator.of(ctx).pop('gallery'),
-          ),
-          ElevatedButton.icon(
-            icon: const Icon(Icons.upload_file),
-            label: const Text('直传到电脑'),
-            onPressed: () => Navigator.of(ctx).pop('pc'),
-          ),
-        ],
-      ),
-    );
-    if (choice == 'gallery') {
-      await OhosDirectTransfer.saveBytesToGallery(pngBytes, filename);
-    } else if (choice == 'pc') {
+    if (toPc) {
       await OhosDirectTransfer.uploadBytesToPc(pngBytes, filename);
+    } else {
+      await OhosDirectTransfer.saveBytesToGallery(pngBytes, filename);
     }
   }
 
@@ -1541,7 +1517,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           Positioned.fill(
             child: OhosInkOverlay(
               controller: _ohosInkController,
-              onSave: _saveOhosInkSnapshot,
+              onSaveToGallery: () => _exportOhosInkSnapshot(toPc: false),
+              onSendToPc: () => _exportOhosInkSnapshot(toPc: true),
               onClose: () {
                 setState(() => _ohosInkEnabled = false);
                 _overlayRevision.value++;

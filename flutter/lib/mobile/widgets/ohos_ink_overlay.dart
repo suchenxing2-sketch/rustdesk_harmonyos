@@ -69,13 +69,15 @@ class OhosInkController {
 class OhosInkOverlay extends StatefulWidget {
   final OhosInkController controller;
   final VoidCallback onClose;
-  final Future<void> Function()? onSave;
+  final Future<void> Function()? onSaveToGallery;
+  final Future<void> Function()? onSendToPc;
 
   const OhosInkOverlay({
     super.key,
     required this.controller,
     required this.onClose,
-    this.onSave,
+    this.onSaveToGallery,
+    this.onSendToPc,
   });
 
   @override
@@ -333,21 +335,41 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
                           icon: const Icon(Icons.delete_outline, size: 19),
                           onPressed: c.clear,
                         ),
-                        // Save / send annotated screenshot
-                        if (widget.onSave != null)
+                        // Save annotated screenshot to Gallery
+                        if (widget.onSaveToGallery != null)
                           IconButton(
                             visualDensity: VisualDensity.compact,
                             padding: EdgeInsets.zero,
                             constraints: const BoxConstraints(
                                 minWidth: 32, minHeight: 32),
-                            tooltip: '保存/直传批注图',
+                            tooltip: '存图库',
                             color: Colors.lightGreenAccent,
                             icon: const Icon(Icons.save_alt, size: 19),
                             onPressed: () async {
                               setState(() => _saving = true);
                               await WidgetsBinding.instance.endOfFrame;
                               try {
-                                await widget.onSave!();
+                                await widget.onSaveToGallery!();
+                              } finally {
+                                if (mounted) setState(() => _saving = false);
+                              }
+                            },
+                          ),
+                        // Upload annotated screenshot directly to PC
+                        if (widget.onSendToPc != null)
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(
+                                minWidth: 32, minHeight: 32),
+                            tooltip: '传电脑',
+                            color: Colors.lightBlueAccent,
+                            icon: const Icon(Icons.upload_file, size: 19),
+                            onPressed: () async {
+                              setState(() => _saving = true);
+                              await WidgetsBinding.instance.endOfFrame;
+                              try {
+                                await widget.onSendToPc!();
                               } finally {
                                 if (mounted) setState(() => _saving = false);
                               }
