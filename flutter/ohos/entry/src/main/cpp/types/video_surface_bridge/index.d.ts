@@ -16,3 +16,19 @@ export const initVideo: (uuid: string, display: number, surfaceId: string,
 // Resolves only after the core reports that no decoder can still paint into the
 // surface, so the texture may be unregistered afterwards.
 export const deinitVideoAndWait: (uuid: string) => Promise<number>;
+
+// Hardware H.264 camera encoder (Surface mode) -> TCP sender.
+// Returns the decimal surfaceId string on success, or "" on failure.
+export const startCameraH264: (
+  host: string,
+  tcpPort: number,
+  width: number,
+  height: number,
+  bitrate: number,
+  fps: number,
+  token: string
+) => string;
+
+export const stopCameraH264: () => void;
+
+export const isCameraH264Connected: () => boolean;

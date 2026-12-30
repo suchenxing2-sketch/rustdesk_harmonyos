@@ -3,12 +3,19 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { camera } from '@kit.CameraKit';
 import { image } from '@kit.ImageKit';
 import { http } from '@kit.NetworkKit';
+import { isCameraH264Connected, startCameraH264, stopCameraH264 } from 'libvideo_surface_bridge.so';
 
 const CAMERA_PERMISSION: Permissions = 'ohos.permission.CAMERA';
-const DEFAULT_TARGET_WIDTH = 640;
-const DEFAULT_TARGET_HEIGHT = 360;
+const H264_TCP_PORT = 21122;
+const H264_TARGET_WIDTH = 1280;
+const H264_TARGET_HEIGHT = 720;
+const H264_BITRATE_BPS = 1500000;
+const H264_TARGET_FPS = 30;
+const MJPEG_TARGET_WIDTH = 640;
+const MJPEG_TARGET_HEIGHT = 360;
 const DEFAULT_QUALITY = 52;
-const MIN_FRAME_INTERVAL_MS = 125; // cap ~8 fps so remote desktop stays silky smooth
+const MIN_FRAME_INTERVAL_MS = 125; // cloud MJPEG fallback cap ~8 fps
+const CONTROL_POLL_INTERVAL_MS = 1500;
 
 export interface CameraStreamConfig {
   host: string;
@@ -34,6 +41,7 @@ export interface CameraStreamState {
 export class RustDeskCameraStreamer {
   private context: common.UIAbilityContext | null = null;
   private streaming: boolean = false;
+  private usingH264: boolean = false;
   private position: string = 'back';
   private host: string = '';
   private port: number = 21121;
@@ -48,7 +56,8 @@ export class RustDeskCameraStreamer {
 
   private cameraInput: camera.CameraInput | null = null;
   private previewOutput: camera.PreviewOutput | null = null;
-  private session: camera.PhotoSession | camera.VideoSession | null = null;
+  private photoOutput: camera.PhotoOutput | null = null;
+  private session: camera.PhotoSession | null = null;
   private imageReceiver: image.ImageReceiver | null = null;
   private isProcessing: boolean = false;
   private lastFrameSentMs: number = 0;
@@ -56,6 +65,10 @@ export class RustDeskCameraStreamer {
   private fpsWindowCount: number = 0;
   private generation: number = 0;
   private logCount: number = 0;
+  private pollTimer: number = -1;
+  private lastCaptureSeq: number = -1;
+  private pendingPhotoSeq: number = 0;
+  private capturingPhoto: boolean = false;
 
   setContext(context: common.UIAbilityContext | null): void {
     this.context = context;
@@ -67,7 +80,7 @@ export class RustDeskCameraStreamer {
       position: this.position,
       host: this.host,
       port: this.port,
-      fps: this.streaming ? this.fps : 0,
+      fps: this.streaming ? (this.usingH264 ? H264_TARGET_FPS : this.fps) : 0,
       width: this.width,
       height: this.height,
       error: this.lastError,
@@ -113,7 +126,11 @@ export class RustDeskCameraStreamer {
     return devices[0];
   }
 
-  private pickPreviewProfile(profiles: Array<camera.Profile>): camera.Profile | null {
+  private pickPreviewProfile(
+    profiles: Array<camera.Profile>,
+    targetW: number,
+    targetH: number,
+  ): camera.Profile | null {
     if (profiles.length === 0) {
       return null;
     }
@@ -124,10 +141,9 @@ export class RustDeskCameraStreamer {
       const h = p.size.height;
       const longSide = Math.max(w, h);
       const shortSide = Math.min(w, h);
-      // Prefer YUV_420_SP around 640x360 (16:9) for low CPU & smooth remote desktop.
       const formatPenalty = p.format === camera.CameraFormat.CAMERA_FORMAT_YUV_420_SP ? 0 : 10000;
-      const sizePenalty = Math.abs(longSide - DEFAULT_TARGET_WIDTH) + Math.abs(shortSide - DEFAULT_TARGET_HEIGHT);
-      const oversizePenalty = longSide > 960 ? 5000 : 0;
+      const sizePenalty = Math.abs(longSide - targetW) + Math.abs(shortSide - targetH);
+      const oversizePenalty = longSide > targetW + 320 ? 5000 : 0;
       const score = formatPenalty + sizePenalty + oversizePenalty;
       if (score < bestScore) {
         bestScore = score;
@@ -135,6 +151,184 @@ export class RustDeskCameraStreamer {
       }
     }
     return best;
+  }
+
+  private pickPhotoProfile(profiles: Array<camera.Profile>): camera.Profile | null {
+    if (profiles.length === 0) {
+      return null;
+    }
+    let best: camera.Profile | null = null;
+    let bestScore = Number.MAX_SAFE_INTEGER;
+    for (const p of profiles) {
+      const w = p.size.width;
+      const h = p.size.height;
+      const longSide = Math.max(w, h);
+      const shortSide = Math.min(w, h);
+      const formatPenalty = p.format === camera.CameraFormat.CAMERA_FORMAT_JPEG ? 0 : 100000;
+      // Target ~1920x1080 to 2560x1440 for crisp HD photos with fast upload.
+      const sizePenalty = Math.abs(longSide - 1920) + Math.abs(shortSide - 1080);
+      const hugePenalty = longSide > 3200 ? 15000 : 0;
+      const score = formatPenalty + sizePenalty + hugePenalty;
+      if (score < bestScore) {
+        bestScore = score;
+        best = p;
+      }
+    }
+    return best;
+  }
+
+  private attachPhotoOutput(
+    cameraManager: camera.CameraManager,
+    capability: camera.CameraOutputCapability,
+    session: camera.PhotoSession,
+    myGen: number,
+  ): void {
+    try {
+      const photoProfile = this.pickPhotoProfile(capability.photoProfiles);
+      if (photoProfile === null) {
+        console.warn('ReskCam: no photo profile available');
+        return;
+      }
+      const photoOutput = cameraManager.createPhotoOutput(photoProfile);
+      photoOutput.on('photoAvailable', (err: BusinessError, photo: camera.Photo) => {
+        if (err && err.code !== 0) {
+          console.error(`ReskCam photoAvailable error: ${err.code} ${err.message}`);
+          this.capturingPhoto = false;
+          return;
+        }
+        if (!photo || !photo.main) {
+          this.capturingPhoto = false;
+          return;
+        }
+        const imgObj: image.Image = photo.main;
+        imgObj.getComponent(image.ComponentType.JPEG, (compErr: BusinessError, comp: image.Component) => {
+          let bytesCopy: ArrayBuffer | null = null;
+          if ((!compErr || compErr.code === 0) && comp && comp.byteBuffer) {
+            bytesCopy = comp.byteBuffer.slice(0);
+          }
+          imgObj.release().catch(() => {
+          });
+          const seq = this.pendingPhotoSeq;
+          this.capturingPhoto = false;
+          if (bytesCopy !== null && myGen === this.generation && this.baseUrl.length > 0) {
+            this.uploadHdPhoto(bytesCopy, seq).catch((upErr: BusinessError) => {
+              console.warn(`ReskCam HD photo upload failed: ${upErr.message ?? upErr}`);
+            });
+          }
+        });
+      });
+      session.addOutput(photoOutput);
+      this.photoOutput = photoOutput;
+      console.info(`ReskCam photoOutput ready: ${photoProfile.size.width}x${photoProfile.size.height}`);
+    } catch (err) {
+      const msg = (err as BusinessError).message ?? `${err}`;
+      console.warn(`ReskCam photoOutput setup skipped: ${msg}`);
+    }
+  }
+
+  private triggerHdCapture(seq: number): void {
+    const out = this.photoOutput;
+    if (out === null || this.capturingPhoto || !this.streaming) {
+      return;
+    }
+    this.capturingPhoto = true;
+    this.pendingPhotoSeq = seq;
+    const settings: camera.PhotoCaptureSetting = {
+      quality: camera.QualityLevel.QUALITY_LEVEL_HIGH,
+      rotation: camera.ImageRotation.ROTATION_0,
+    };
+    out.capture(settings).catch((err: BusinessError) => {
+      console.warn(`ReskCam capture failed: ${err.message ?? err}`);
+      this.capturingPhoto = false;
+    });
+  }
+
+  private async uploadHdPhoto(jpegData: ArrayBuffer, seq: number): Promise<void> {
+    const req = http.createHttp();
+    const timeoutMs = this.baseUrl.startsWith('https://') ? 10000 : 6000;
+    try {
+      const url = `${this.baseUrl}/camera-photo?seq=${seq}`;
+      const resp = await req.request(url, {
+        method: http.RequestMethod.POST,
+        header: {
+          'Content-Type': 'image/jpeg',
+          'X-Resk-Action': this.token,
+        },
+        extraData: jpegData,
+        connectTimeout: timeoutMs,
+        readTimeout: timeoutMs,
+      });
+      console.info(`ReskCam HD photo uploaded: seq=${seq} bytes=${jpegData.byteLength} code=${resp.responseCode}`);
+    } finally {
+      try {
+        req.destroy();
+      } catch (_) {
+      }
+    }
+  }
+
+  private parseStatusJson(text: string): void {
+    const isFront = text.includes('"lens": "front"') || text.includes('"lens":"front"');
+    const isBack = text.includes('"lens": "back"') || text.includes('"lens":"back"');
+    const wantLens = isFront ? 'front' : (isBack ? 'back' : '');
+    if (wantLens.length > 0 && wantLens !== this.position) {
+      console.info(`ReskCam remote lens switch: ${this.position} -> ${wantLens}`);
+      this.switchPosition(wantLens).catch(() => {
+      });
+      return;
+    }
+    const m = text.match(/"capture_seq"\s*:\s*(\d+)/);
+    if (m && m.length > 1) {
+      const seq = Number.parseInt(m[1], 10);
+      if (!Number.isNaN(seq)) {
+        if (this.lastCaptureSeq < 0) {
+          this.lastCaptureSeq = seq;
+        } else if (seq > this.lastCaptureSeq) {
+          this.lastCaptureSeq = seq;
+          this.triggerHdCapture(seq);
+        }
+      }
+    }
+  }
+
+  private startControlPoller(myGen: number): void {
+    this.stopControlPoller();
+    this.pollTimer = setInterval(() => {
+      if (!this.streaming || myGen !== this.generation) {
+        this.stopControlPoller();
+        return;
+      }
+      if (this.usingH264 && !isCameraH264Connected()) {
+        console.warn('ReskCam H264 TCP disconnected, stopping streamer for reconnect');
+        this.stop(false).catch(() => {
+        });
+        return;
+      }
+      const req = http.createHttp();
+      const timeoutMs = this.baseUrl.startsWith('https://') ? 2500 : 1200;
+      req.request(`${this.baseUrl}/camera-status`, {
+        method: http.RequestMethod.GET,
+        connectTimeout: timeoutMs,
+        readTimeout: timeoutMs,
+      }).then((resp: http.HttpResponse) => {
+        if (myGen === this.generation && typeof resp.result === 'string' && resp.result.length > 0) {
+          this.parseStatusJson(resp.result);
+        }
+      }).catch(() => {
+      }).finally(() => {
+        try {
+          req.destroy();
+        } catch (_) {
+        }
+      });
+    }, CONTROL_POLL_INTERVAL_MS);
+  }
+
+  private stopControlPoller(): void {
+    if (this.pollTimer !== -1) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = -1;
+    }
   }
 
   async start(config: CameraStreamConfig): Promise<boolean> {
@@ -170,6 +364,8 @@ export class RustDeskCameraStreamer {
     this.fpsWindowStartMs = Date.now();
     this.fpsWindowCount = 0;
     this.logCount = 0;
+    this.lastCaptureSeq = -1;
+    this.capturingPhoto = false;
 
     const myGen = ++this.generation;
     try {
@@ -183,7 +379,65 @@ export class RustDeskCameraStreamer {
 
       const mode = camera.SceneMode.NORMAL_PHOTO;
       const capability = cameraManager.getSupportedOutputCapability(device, mode);
-      const profile = this.pickPreviewProfile(capability.previewProfiles);
+
+      // Primary path: Hardware H.264 AVCodec (Surface mode) -> TCP port 21122 (zero JS main-thread load).
+      if (this.host.length > 0) {
+        const h264Profile = this.pickPreviewProfile(
+          capability.previewProfiles,
+          H264_TARGET_WIDTH,
+          H264_TARGET_HEIGHT,
+        );
+        if (h264Profile !== null) {
+          const w = h264Profile.size.width;
+          const h = h264Profile.size.height;
+          const surfaceId = startCameraH264(
+            this.host,
+            H264_TCP_PORT,
+            w,
+            h,
+            H264_BITRATE_BPS,
+            H264_TARGET_FPS,
+            this.token,
+          );
+          if (surfaceId.length > 0) {
+            this.width = w;
+            this.height = h;
+            this.usingH264 = true;
+
+            const cameraInput = cameraManager.createCameraInput(device);
+            this.cameraInput = cameraInput;
+            await cameraInput.open();
+
+            const previewOutput = cameraManager.createPreviewOutput(h264Profile, surfaceId);
+            this.previewOutput = previewOutput;
+
+            const session = cameraManager.createSession(mode) as camera.PhotoSession;
+            this.session = session;
+            session.beginConfig();
+            session.addInput(cameraInput);
+            session.addOutput(previewOutput);
+            this.attachPhotoOutput(cameraManager, capability, session, myGen);
+            await session.commitConfig();
+            await session.start();
+
+            this.streaming = true;
+            this.startControlPoller(myGen);
+            console.info(
+              `ReskCam H264 started: pos=${this.position} ${this.width}x${this.height}@${H264_TARGET_FPS} -> ${this.host}:${H264_TCP_PORT}`,
+            );
+            return true;
+          }
+          console.warn('ReskCam H264 start returned empty surfaceId, falling back to MJPEG');
+        }
+      }
+
+      // Fallback path (Plan 2 cloud tunnel HTTPS or TCP blocked): low-impact MJPEG.
+      this.usingH264 = false;
+      const profile = this.pickPreviewProfile(
+        capability.previewProfiles,
+        MJPEG_TARGET_WIDTH,
+        MJPEG_TARGET_HEIGHT,
+      );
       if (profile === null) {
         this.lastError = 'no preview profile';
         return false;
@@ -218,12 +472,14 @@ export class RustDeskCameraStreamer {
       session.beginConfig();
       session.addInput(cameraInput);
       session.addOutput(previewOutput);
+      this.attachPhotoOutput(cameraManager, capability, session, myGen);
       await session.commitConfig();
       await session.start();
 
       this.streaming = true;
+      this.startControlPoller(myGen);
       console.info(
-        `ReskCam started: pos=${this.position} ${this.width}x${this.height} interval=${this.minIntervalMs}ms -> ${this.baseUrl}/camera-frame`,
+        `ReskCam MJPEG fallback started: pos=${this.position} ${this.width}x${this.height} interval=${this.minIntervalMs}ms -> ${this.baseUrl}/camera-frame`,
       );
       return true;
     } catch (err) {
@@ -253,11 +509,13 @@ export class RustDeskCameraStreamer {
   }
 
   async stop(notifyServer: boolean = true): Promise<void> {
-    const wasActive = this.streaming || this.session !== null || this.cameraInput !== null;
+    const wasActive = this.streaming || this.session !== null || this.cameraInput !== null || this.usingH264;
     this.generation++;
     this.streaming = false;
     this.isProcessing = false;
+    this.capturingPhoto = false;
     this.fps = 0;
+    this.stopControlPoller();
 
     const session = this.session;
     this.session = null;
@@ -268,6 +526,19 @@ export class RustDeskCameraStreamer {
       }
       try {
         await session.release();
+      } catch (_) {
+      }
+    }
+
+    const photoOutput = this.photoOutput;
+    this.photoOutput = null;
+    if (photoOutput !== null) {
+      try {
+        photoOutput.off('photoAvailable');
+      } catch (_) {
+      }
+      try {
+        await photoOutput.release();
       } catch (_) {
       }
     }
@@ -299,6 +570,14 @@ export class RustDeskCameraStreamer {
       }
       try {
         await receiver.release();
+      } catch (_) {
+      }
+    }
+
+    if (this.usingH264) {
+      this.usingH264 = false;
+      try {
+        stopCameraH264();
       } catch (_) {
       }
     }
@@ -336,7 +615,6 @@ export class RustDeskCameraStreamer {
     const receiver = this.imageReceiver;
     if (receiver === null || this.isProcessing || !this.streaming || myGen !== this.generation) {
       if (receiver !== null && this.streaming && myGen === this.generation) {
-        // Drain stale frame so the camera buffer pool never stalls.
         receiver.readNextImage().then((dropImg: image.Image | null) => {
           dropImg?.release().catch(() => {
           });
@@ -347,7 +625,6 @@ export class RustDeskCameraStreamer {
     }
     const now = Date.now();
     if (now - this.lastFrameSentMs < this.minIntervalMs) {
-      // Drain stale frame so the camera buffer pool never blocks.
       try {
         const dropImg = await receiver.readNextImage();
         if (dropImg) {
@@ -457,14 +734,7 @@ export class RustDeskCameraStreamer {
         readTimeout: timeoutMs,
       });
       if (typeof resp.result === 'string' && resp.result.length > 0) {
-        const isFront = resp.result.includes('"lens": "front"') || resp.result.includes('"lens":"front"');
-        const isBack = resp.result.includes('"lens": "back"') || resp.result.includes('"lens":"back"');
-        const wantLens = isFront ? 'front' : (isBack ? 'back' : '');
-        if (wantLens.length > 0 && wantLens !== this.position) {
-          console.info(`ReskCam remote lens switch: ${this.position} -> ${wantLens}`);
-          this.switchPosition(wantLens).catch(() => {
-          });
-        }
+        this.parseStatusJson(resp.result);
       }
     } finally {
       try {

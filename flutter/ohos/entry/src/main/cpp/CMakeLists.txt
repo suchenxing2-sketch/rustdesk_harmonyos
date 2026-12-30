@@ -10,7 +10,9 @@ endif()
 
 include_directories(${NATIVERENDER_ROOT_PATH})
 
-add_library(video_surface_bridge SHARED napi_init.cpp)
+add_library(video_surface_bridge SHARED
+    napi_init.cpp
+    camera_h264_encoder.cpp)
 
 target_compile_options(video_surface_bridge PRIVATE -std=c++17 -Wall -fvisibility=hidden)
 
@@ -19,4 +21,8 @@ target_compile_options(video_surface_bridge PRIVATE -std=c++17 -Wall -fvisibilit
 # and reports codes instead of crashing when the core library is unusable.
 target_link_libraries(video_surface_bridge PUBLIC
     libace_napi.z.so
-    libhilog_ndk.z.so)
+    libhilog_ndk.z.so
+    libnative_window.so
+    libnative_media_venc.so
+    libnative_media_core.so
+    libnative_media_codecbase.so)

@@ -16,6 +16,7 @@
 
 #include "napi/native_api.h"
 #include "hilog/log.h"
+#include "camera_h264_encoder.h"
 
 #include <dlfcn.h>
 
@@ -285,6 +286,49 @@ napi_value DeinitVideoAndWait(napi_env env, napi_callback_info info) {
     return promise;
 }
 
+napi_value StartCameraH264(napi_env env, napi_callback_info info) {
+    napi_value argv[7] = {nullptr};
+    if (!GetArgs(env, info, 7, argv)) {
+        napi_value empty = nullptr;
+        napi_create_string_utf8(env, "", 0, &empty);
+        return empty;
+    }
+    std::string host;
+    int32_t tcp_port = 21122;
+    int32_t width = 1280;
+    int32_t height = 720;
+    int32_t bitrate = 1500000;
+    int32_t fps = 30;
+    std::string token;
+    if (!GetString(env, argv[0], &host) || !GetInt32(env, argv[1], &tcp_port) ||
+        !GetInt32(env, argv[2], &width) || !GetInt32(env, argv[3], &height) ||
+        !GetInt32(env, argv[4], &bitrate) || !GetInt32(env, argv[5], &fps) ||
+        !GetString(env, argv[6], &token)) {
+        napi_value empty = nullptr;
+        napi_create_string_utf8(env, "", 0, &empty);
+        return empty;
+    }
+    std::string surface_id = resk_cam::StartH264(host, tcp_port, width, height, bitrate, fps, token);
+    napi_value out = nullptr;
+    napi_create_string_utf8(env, surface_id.c_str(), surface_id.size(), &out);
+    return out;
+}
+
+napi_value StopCameraH264(napi_env env, napi_callback_info info) {
+    (void)info;
+    resk_cam::StopH264();
+    napi_value undef = nullptr;
+    napi_get_undefined(env, &undef);
+    return undef;
+}
+
+napi_value IsCameraH264Connected(napi_env env, napi_callback_info info) {
+    (void)info;
+    napi_value out = nullptr;
+    napi_get_boolean(env, resk_cam::IsH264Connected(), &out);
+    return out;
+}
+
 }  // namespace
 
 EXTERN_C_START
@@ -296,6 +340,9 @@ static napi_value VideoBridgeInit(napi_env env, napi_value exports) {
     const Prop props[] = {
         {"initVideo", InitVideo},
         {"deinitVideoAndWait", DeinitVideoAndWait},
+        {"startCameraH264", StartCameraH264},
+        {"stopCameraH264", StopCameraH264},
+        {"isCameraH264Connected", IsCameraH264Connected},
     };
     for (const Prop& prop : props) {
         napi_value fn = nullptr;
