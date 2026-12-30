@@ -2,6 +2,19 @@ import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/material.dart';
 
+/// Current remote canvas viewport transform (screen = canvas * scale + origin).
+class OhosInkViewport {
+  final Offset origin;
+  final double scale;
+  const OhosInkViewport({required this.origin, required this.scale});
+
+  double get safeScale => scale > 0.001 ? scale : 1.0;
+
+  Offset screenToCanvas(Offset screenPt) =>
+      Offset((screenPt.dx - origin.dx) / safeScale,
+          (screenPt.dy - origin.dy) / safeScale);
+}
+
 /// Eraser behavior mode on the local whiteboard overlay.
 enum OhosEraserMode {
   /// True partial eraser: erases only the ink area touched (via BlendMode.clear).
@@ -11,12 +24,13 @@ enum OhosEraserMode {
   stroke,
 }
 
-/// A single ink or partial-eraser stroke drawn on the HarmonyOS whiteboard overlay.
+/// A single ink or partial-eraser stroke stored in remote-canvas coordinates so
+/// zooming and panning move the ink in exact lockstep with the remote desktop.
 class OhosInkStroke {
   final Color color;
-  final double width;
+  final double width; // stored in canvas units
   final bool isEraser;
-  final List<Offset> points = <Offset>[];
+  final List<Offset> points = <Offset>[]; // stored in canvas coordinates
 
   OhosInkStroke({
     required this.color,
@@ -30,11 +44,14 @@ class OhosInkController {
   final List<OhosInkStroke> strokes = <OhosInkStroke>[];
   final ValueNotifier<int> revision = ValueNotifier<int>(0);
   Color color = const Color(0xFFEF4444); // Whiteboard red default
-  double penWidth = 4.0;
-  double eraserWidth = 28.0;
+  double penWidth = 2.5; // screen px at drawing time (0.1 .. 10.0)
+  double eraserWidth = 28.0; // screen px at erasing time (8 .. 72)
   bool eraserActive = false;
   OhosEraserMode eraserMode = OhosEraserMode.partial;
-  bool penOnly = false; // true = stylus draws, finger passes through; false = stylus + finger
+  bool penOnly = false; // true = stylus draws, 1-finger passes through; false = stylus + finger
+
+  /// Live eraser preview ring in screen coordinates (null when not dragging).
+  Offset? activeEraserScreenPos;
 
   void notify() => revision.value++;
 
@@ -50,21 +67,20 @@ class OhosInkController {
     notify();
   }
 
-  /// Removes entire strokes whose geometry passes within [radius] of [pos].
-  bool eraseWholeStrokeAt(Offset pos, {double? radius}) {
-    final r = radius ?? (eraserWidth * 0.5).clamp(8.0, 64.0);
-    final r2 = r * r;
+  /// Removes entire strokes whose geometry passes within [canvasRadius] of [canvasPos].
+  bool eraseWholeStrokeAt(Offset canvasPos, {required double canvasRadius}) {
+    final r2 = canvasRadius * canvasRadius;
     final before = strokes.length;
     strokes.removeWhere((s) {
       if (s.isEraser) return false;
       for (int i = 0; i < s.points.length; i++) {
         final p = s.points[i];
-        final dx = p.dx - pos.dx;
-        final dy = p.dy - pos.dy;
+        final dx = p.dx - canvasPos.dx;
+        final dy = p.dy - canvasPos.dy;
         if (dx * dx + dy * dy <= r2) {
           return true;
         }
-        if (i > 0 && _distToSegmentSq(pos, s.points[i - 1], p) <= r2) {
+        if (i > 0 && _distToSegmentSq(canvasPos, s.points[i - 1], p) <= r2) {
           return true;
         }
       }
@@ -99,14 +115,12 @@ class OhosInkController {
   }
 }
 
-/// Local zero-latency Seewo-whiteboard-style annotation overlay drawn directly
-/// over the remote desktop canvas. Supports:
-/// - Smooth anti-aliased continuous Bezier strokes (no jagged segment steps)
-/// - Partial pixel-level eraser (BlendMode.clear) AND whole-stroke eraser
-/// - Adjustable pen width and eraser width
-/// - Built-in two-finger pinch-zoom & pan directly on the remote canvas
+/// Local zero-latency Seewo-whiteboard-style annotation overlay anchored to the
+/// remote desktop canvas transform (zoom & pan carry all ink strokes seamlessly).
 class OhosInkOverlay extends StatefulWidget {
   final OhosInkController controller;
+  final Listenable canvasListenable;
+  final OhosInkViewport Function() getViewport;
   final VoidCallback onClose;
   final Future<void> Function()? onSaveToGallery;
   final Future<void> Function()? onSendToPc;
@@ -117,6 +131,8 @@ class OhosInkOverlay extends StatefulWidget {
   const OhosInkOverlay({
     super.key,
     required this.controller,
+    required this.canvasListenable,
+    required this.getViewport,
     required this.onClose,
     this.onSaveToGallery,
     this.onSendToPc,
@@ -138,14 +154,15 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
     Color(0xFFFFFFFF), // white
   ];
 
-  static const List<double> _penPresets = <double>[2.0, 4.0, 8.0, 14.0];
+  // Thickest preset is 5.0, stepping downward; slider covers 0.1 .. 10.0 @ 0.1 step.
+  static const List<double> _penPresets = <double>[1.0, 2.0, 3.5, 5.0];
   static const List<double> _eraserPresets = <double>[14.0, 26.0, 42.0, 60.0];
 
   OhosInkStroke? _activeStroke;
   int? _activePointer;
   Offset? _toolbarPos;
   bool _saving = false;
-  // Sub-panel expanded under toolbar: null | 'pen' | 'eraser'
+  // Expandable sub-panel under toolbar: null | 'pen' | 'eraser'
   String? _openPanel;
 
   // Built-in two-finger pinch-zoom & pan tracking so zooming works reliably
@@ -154,6 +171,24 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
   double? _lastPinchDist;
   Offset? _lastPinchCenter;
   bool _pinching = false;
+  late Listenable _mergedRepaint;
+
+  @override
+  void initState() {
+    super.initState();
+    _mergedRepaint = Listenable.merge(
+        <Listenable>[widget.controller.revision, widget.canvasListenable]);
+  }
+
+  @override
+  void didUpdateWidget(covariant OhosInkOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller.revision != widget.controller.revision ||
+        oldWidget.canvasListenable != widget.canvasListenable) {
+      _mergedRepaint = Listenable.merge(
+          <Listenable>[widget.controller.revision, widget.canvasListenable]);
+    }
+  }
 
   bool _isStylus(PointerDeviceKind kind) =>
       kind == PointerDeviceKind.stylus ||
@@ -165,19 +200,25 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
     return e.kind == PointerDeviceKind.touch && !_pinching;
   }
 
+  void _cancelActiveStrokeIfTiny() {
+    final s = _activeStroke;
+    if (s != null && s.points.length <= 4) {
+      widget.controller.strokes.remove(s);
+    }
+    _activePointer = null;
+    _activeStroke = null;
+    widget.controller.activeEraserScreenPos = null;
+    widget.controller.notify();
+  }
+
   void _updatePinchStateOnDown(PointerDownEvent e) {
     if (e.kind != PointerDeviceKind.touch) return;
     _touchPoints[e.pointer] = e.localPosition;
     if (_touchPoints.length >= 2) {
-      // Cancel any in-progress single-finger ink stroke cleanly
       if (_activePointer != null && _touchPoints.containsKey(_activePointer)) {
-        final s = _activeStroke;
-        if (s != null && s.points.length <= 3) {
-          widget.controller.strokes.remove(s);
-          widget.controller.notify();
-        }
-        _activePointer = null;
-        _activeStroke = null;
+        _cancelActiveStrokeIfTiny();
+      } else {
+        widget.controller.activeEraserScreenPos = null;
       }
       _pinching = true;
       final pts = _touchPoints.values.take(2).toList();
@@ -229,19 +270,26 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
     _activePointer = e.pointer;
 
     final c = widget.controller;
+    final vp = widget.getViewport();
+    final scale = vp.safeScale;
+    final canvasPos = vp.screenToCanvas(e.localPosition);
+
     final isEraser =
         c.eraserActive || e.kind == PointerDeviceKind.invertedStylus;
     if (isEraser) {
+      c.activeEraserScreenPos = e.localPosition;
       if (c.eraserMode == OhosEraserMode.stroke) {
         _activeStroke = null;
-        c.eraseWholeStrokeAt(e.localPosition);
+        c.eraseWholeStrokeAt(canvasPos,
+            canvasRadius: (c.eraserWidth * 0.5) / scale);
+        c.notify();
       } else {
         final s = OhosInkStroke(
           color: Colors.transparent,
-          width: c.eraserWidth,
+          width: c.eraserWidth / scale,
           isEraser: true,
         );
-        s.points.add(e.localPosition);
+        s.points.add(canvasPos);
         _activeStroke = s;
         c.strokes.add(s);
         c.notify();
@@ -249,12 +297,13 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
       return;
     }
 
+    c.activeEraserScreenPos = null;
     final stroke = OhosInkStroke(
       color: c.color,
-      width: c.penWidth,
+      width: c.penWidth / scale,
       isEraser: false,
     );
-    stroke.points.add(e.localPosition);
+    stroke.points.add(canvasPos);
     _activeStroke = stroke;
     c.strokes.add(stroke);
     c.notify();
@@ -268,22 +317,35 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
     if (_activePointer != e.pointer) return;
 
     final c = widget.controller;
+    final vp = widget.getViewport();
+    final scale = vp.safeScale;
+    final canvasPos = vp.screenToCanvas(e.localPosition);
+
     final isEraser =
         c.eraserActive || e.kind == PointerDeviceKind.invertedStylus;
-    if (isEraser && c.eraserMode == OhosEraserMode.stroke) {
-      c.eraseWholeStrokeAt(e.localPosition);
-      return;
+    if (isEraser) {
+      c.activeEraserScreenPos = e.localPosition;
+      if (c.eraserMode == OhosEraserMode.stroke) {
+        c.eraseWholeStrokeAt(canvasPos,
+            canvasRadius: (c.eraserWidth * 0.5) / scale);
+        c.notify();
+        return;
+      }
     }
 
     final stroke = _activeStroke;
     if (stroke == null) return;
     if (stroke.points.isNotEmpty) {
       final last = stroke.points.last;
-      final dx = e.localPosition.dx - last.dx;
-      final dy = e.localPosition.dy - last.dy;
-      if (dx * dx + dy * dy < 1.0) return;
+      final minDist = 1.0 / scale;
+      final dx = canvasPos.dx - last.dx;
+      final dy = canvasPos.dy - last.dy;
+      if (dx * dx + dy * dy < minDist * minDist) {
+        if (isEraser) c.notify();
+        return;
+      }
     }
-    stroke.points.add(e.localPosition);
+    stroke.points.add(canvasPos);
     c.notify();
   }
 
@@ -292,6 +354,10 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
     if (_activePointer != e.pointer) return;
     _activePointer = null;
     _activeStroke = null;
+    if (widget.controller.activeEraserScreenPos != null) {
+      widget.controller.activeEraserScreenPos = null;
+      widget.controller.notify();
+    }
   }
 
   Widget _toolIcon({
@@ -306,6 +372,8 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
       child: InkWell(
         onTap: onPressed,
         borderRadius: BorderRadius.circular(14),
+        splashFactory: NoSplash.splashFactory,
+        highlightColor: Colors.white12,
         child: Container(
           width: 28,
           height: 28,
@@ -328,7 +396,7 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
 
     return Stack(
       children: [
-        // Isolated ink drawing surface
+        // Isolated ink drawing surface locked to the remote canvas viewport
         Positioned.fill(
           child: Listener(
             behavior:
@@ -339,7 +407,11 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
             onPointerCancel: _onPointerUp,
             child: RepaintBoundary(
               child: CustomPaint(
-                painter: _OhosInkPainter(controller: c),
+                painter: _OhosInkPainter(
+                  controller: c,
+                  repaint: _mergedRepaint,
+                  getViewport: widget.getViewport,
+                ),
                 size: Size.infinite,
               ),
             ),
@@ -386,7 +458,7 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
                             const Icon(Icons.drag_indicator,
                                 color: Colors.white54, size: 15),
                             const SizedBox(width: 4),
-                            // Color swatches (compact)
+                            // Color swatches
                             for (final col in _palette)
                               GestureDetector(
                                 onTap: () => setState(() {
@@ -394,8 +466,8 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
                                   c.color = col;
                                 }),
                                 child: Container(
-                                  margin:
-                                      const EdgeInsets.symmetric(horizontal: 2.5),
+                                  margin: const EdgeInsets.symmetric(
+                                      horizontal: 2.5),
                                   width: 18,
                                   height: 18,
                                   decoration: BoxDecoration(
@@ -416,7 +488,8 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
                             // Pen width popover trigger
                             _toolIcon(
                               icon: Icons.brush,
-                              tooltip: '画笔粗细 (${c.penWidth.round()}px)',
+                              tooltip:
+                                  '画笔粗细 (${c.penWidth.toStringAsFixed(1)}px)',
                               color: !c.eraserActive
                                   ? Colors.amberAccent
                                   : Colors.white70,
@@ -453,6 +526,7 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
                             // Pen-only vs Pen+Finger
                             InkWell(
                               borderRadius: BorderRadius.circular(10),
+                              splashFactory: NoSplash.splashFactory,
                               onTap: () =>
                                   setState(() => c.penOnly = !c.penOnly),
                               child: Padding(
@@ -541,7 +615,7 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
                     ),
                   ),
                 ),
-                // Expandable Pen Width sub-panel
+                // Expandable Pen Width sub-panel (presets 1.0/2.0/3.5/5.0, slider 0.1..10.0 @ 0.1)
                 if (_openPanel == 'pen')
                   Padding(
                     padding: const EdgeInsets.only(top: 6),
@@ -570,14 +644,14 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
                                   height: 24,
                                   alignment: Alignment.center,
                                   decoration: BoxDecoration(
-                                    color: (c.penWidth - w).abs() < 0.6
+                                    color: (c.penWidth - w).abs() < 0.25
                                         ? Colors.white24
                                         : Colors.transparent,
                                     shape: BoxShape.circle,
                                   ),
                                   child: Container(
-                                    width: (w * 1.1).clamp(4.0, 14.0),
-                                    height: (w * 1.1).clamp(4.0, 14.0),
+                                    width: (w * 2.4).clamp(3.0, 13.0),
+                                    height: (w * 2.4).clamp(3.0, 13.0),
                                     decoration: BoxDecoration(
                                       color: c.color == const Color(0xFF111827)
                                           ? Colors.white
@@ -588,7 +662,7 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
                                 ),
                               ),
                             SizedBox(
-                              width: 110,
+                              width: 128,
                               height: 24,
                               child: SliderTheme(
                                 data: SliderTheme.of(context).copyWith(
@@ -599,17 +673,24 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
                                       overlayRadius: 10),
                                 ),
                                 child: Slider(
-                                  value: c.penWidth.clamp(1.5, 20.0),
-                                  min: 1.5,
-                                  max: 20.0,
-                                  onChanged: (v) =>
-                                      setState(() => c.penWidth = v),
+                                  value: c.penWidth.clamp(0.1, 10.0),
+                                  min: 0.1,
+                                  max: 10.0,
+                                  divisions: 99,
+                                  onChanged: (v) => setState(
+                                    () => c.penWidth =
+                                        (v * 10).roundToDouble() / 10.0,
+                                  ),
                                 ),
                               ),
                             ),
-                            Text('${c.penWidth.round()}',
-                                style: const TextStyle(
-                                    color: Colors.white, fontSize: 11)),
+                            SizedBox(
+                              width: 30,
+                              child: Text(c.penWidth.toStringAsFixed(1),
+                                  textAlign: TextAlign.right,
+                                  style: const TextStyle(
+                                      color: Colors.white, fontSize: 11)),
+                            ),
                           ],
                         ),
                       ),
@@ -699,14 +780,19 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
                                   value: c.eraserWidth.clamp(8.0, 72.0),
                                   min: 8.0,
                                   max: 72.0,
-                                  onChanged: (v) =>
-                                      setState(() => c.eraserWidth = v),
+                                  divisions: 64,
+                                  onChanged: (v) => setState(
+                                      () => c.eraserWidth = v.roundToDouble()),
                                 ),
                               ),
                             ),
-                            Text('${c.eraserWidth.round()}',
-                                style: const TextStyle(
-                                    color: Colors.white, fontSize: 11)),
+                            SizedBox(
+                              width: 24,
+                              child: Text('${c.eraserWidth.round()}',
+                                  textAlign: TextAlign.right,
+                                  style: const TextStyle(
+                                      color: Colors.white, fontSize: 11)),
+                            ),
                           ],
                         ),
                       ),
@@ -722,9 +808,13 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
 
 class _OhosInkPainter extends CustomPainter {
   final OhosInkController controller;
+  final OhosInkViewport Function() getViewport;
 
-  _OhosInkPainter({required this.controller})
-      : super(repaint: controller.revision);
+  _OhosInkPainter({
+    required this.controller,
+    required Listenable repaint,
+    required this.getViewport,
+  }) : super(repaint: repaint);
 
   Path _buildSmoothPath(List<Offset> pts) {
     final path = Path();
@@ -746,38 +836,67 @@ class _OhosInkPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (controller.strokes.isEmpty) return;
+    final eraserPos = controller.activeEraserScreenPos;
+    if (controller.strokes.isNotEmpty) {
+      final vp = getViewport();
+      final scale = vp.safeScale;
 
-    // saveLayer isolates BlendMode.clear so partial eraser only clears ink
-    // back to transparent without punching a hole into the remote video below.
-    canvas.saveLayer(Offset.zero & size, Paint());
+      // Keep saveLayer bounded to viewport size so GPU memory stays tiny at any zoom.
+      canvas.saveLayer(Offset.zero & size, Paint());
+      canvas.save();
+      canvas.translate(vp.origin.dx, vp.origin.dy);
+      canvas.scale(scale);
 
-    final paint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round
-      ..isAntiAlias = true;
+      final paint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..isAntiAlias = true;
 
-    for (final stroke in controller.strokes) {
-      final pts = stroke.points;
-      if (pts.isEmpty) continue;
-      paint.blendMode =
-          stroke.isEraser ? BlendMode.clear : BlendMode.srcOver;
-      paint.color = stroke.isEraser ? const Color(0xFFFFFFFF) : stroke.color;
-      paint.strokeWidth = stroke.width;
+      for (final stroke in controller.strokes) {
+        final pts = stroke.points;
+        if (pts.isEmpty) continue;
+        paint.blendMode =
+            stroke.isEraser ? BlendMode.clear : BlendMode.srcOver;
+        paint.color =
+            stroke.isEraser ? const Color(0xFFFFFFFF) : stroke.color;
+        paint.strokeWidth = stroke.width;
 
-      if (pts.length == 1) {
-        paint.style = PaintingStyle.fill;
-        canvas.drawCircle(pts[0], stroke.width * 0.5, paint);
-        paint.style = PaintingStyle.stroke;
-        continue;
+        if (pts.length == 1) {
+          paint.style = PaintingStyle.fill;
+          canvas.drawCircle(pts[0], stroke.width * 0.5, paint);
+          paint.style = PaintingStyle.stroke;
+          continue;
+        }
+
+        final path = _buildSmoothPath(pts);
+        canvas.drawPath(path, paint);
       }
 
-      final path = _buildSmoothPath(pts);
-      canvas.drawPath(path, paint);
+      canvas.restore();
+      canvas.restore();
     }
 
-    canvas.restore();
+    // Subtle live eraser ring preview in screen space
+    if (eraserPos != null) {
+      final r = controller.eraserWidth * 0.5;
+      canvas.drawCircle(
+        eraserPos,
+        r,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.5
+          ..color = const Color(0xCCFFFFFF),
+      );
+      canvas.drawCircle(
+        eraserPos,
+        r,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 0.8
+          ..color = const Color(0x88000000),
+      );
+    }
   }
 
   @override

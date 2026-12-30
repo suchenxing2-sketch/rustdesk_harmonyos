@@ -1524,6 +1524,21 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           Positioned.fill(
             child: OhosInkOverlay(
               controller: _ohosInkController,
+              canvasListenable: gFFI.canvasModel,
+              getViewport: () {
+                final c = gFFI.canvasModel;
+                var s = c.scale;
+                if (gFFI.ffiModel.isPeerLinux) {
+                  final displays = gFFI.ffiModel.pi.getCurDisplays();
+                  if (displays.isNotEmpty) {
+                    s = s / displays[0].scale;
+                  }
+                }
+                return OhosInkViewport(
+                  origin: Offset(c.x, c.y + c.getAdjustY()),
+                  scale: s,
+                );
+              },
               onSaveToGallery: () => _exportOhosInkSnapshot(toPc: false),
               onSendToPc: () => _exportOhosInkSnapshot(toPc: true),
               onResetFit: () => gFFI.canvasModel.resetToFit(),
