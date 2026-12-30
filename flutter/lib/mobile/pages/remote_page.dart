@@ -128,6 +128,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   // notifier and the overlay body listens to it (the hidden soft-keyboard
   // field is part of that body and has to appear for the keyboard to come up).
   final ValueNotifier<int> _overlayRevision = ValueNotifier<int>(0);
+  // Bottom-right offset (right, bottom) for the draggable OHOS action button.
+  final ValueNotifier<Offset?> _ohosActionBtnOffset = ValueNotifier<Offset?>(null);
 
   @override
   void setState(VoidCallback fn) {
@@ -240,6 +242,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     _tapKeyboardTimer?.cancel();
     _tapKeyboardTimer = null;
     _overlayRevision.dispose();
+    _ohosActionBtnOffset.dispose();
     gFFI.cursorModel.textCursorVersion
         .removeListener(_onTextCursorShapeChanged);
     if (gFFI.ffiModel.onRemoteTap == _onRemoteTap) {
@@ -773,6 +776,88 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     _physicalFocusNode.requestFocus();
   }
 
+  void _onActionButtonPressed(bool keyboardIsVisible) {
+    setState(() {
+      if (keyboardIsVisible) {
+        _showEdit = false;
+        gFFI.invokeMethod("enable_soft_keyboard", false);
+        _mobileFocusNode.unfocus();
+        _physicalFocusNode.requestFocus();
+      } else if (_showGestureHelp) {
+        _showGestureHelp = false;
+      } else {
+        _showBar = !_showBar;
+      }
+    });
+  }
+
+  Widget _buildOhosDraggableActionButton(bool keyboardIsVisible) {
+    final double size = keyboardIsVisible ? 39.0 : 28.0; // 70% of 56 / 40
+    const double iconSize = 17.0; // ~70% of 24
+    final double defaultBottom = keyboardIsVisible ? 51.0 : 16.0;
+    const double defaultRight = 16.0;
+    const double edgeMargin = 4.0;
+
+    return Positioned.fill(
+      child: LayoutBuilder(builder: (context, constraints) {
+        final maxRight = (constraints.maxWidth - size - edgeMargin)
+            .clamp(edgeMargin, double.infinity);
+        final maxBottom = (constraints.maxHeight - size - edgeMargin)
+            .clamp(edgeMargin, double.infinity);
+
+        return ValueListenableBuilder<Offset?>(
+          valueListenable: _ohosActionBtnOffset,
+          builder: (context, saved, _) {
+            final currentRight =
+                (saved?.dx ?? defaultRight).clamp(edgeMargin, maxRight);
+            final currentBottom =
+                (saved?.dy ?? defaultBottom).clamp(edgeMargin, maxBottom);
+
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                Positioned(
+                  right: currentRight,
+                  bottom: currentBottom,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => _onActionButtonPressed(keyboardIsVisible),
+                    onPanUpdate: (details) {
+                      final base = _ohosActionBtnOffset.value ??
+                          Offset(defaultRight, defaultBottom);
+                      final nextRight = (base.dx - details.delta.dx)
+                          .clamp(edgeMargin, maxRight);
+                      final nextBottom = (base.dy - details.delta.dy)
+                          .clamp(edgeMargin, maxBottom);
+                      _ohosActionBtnOffset.value =
+                          Offset(nextRight, nextBottom);
+                    },
+                    child: Material(
+                      type: MaterialType.circle,
+                      color: MyTheme.accent,
+                      elevation: 4,
+                      child: SizedBox(
+                        width: size,
+                        height: size,
+                        child: Icon(
+                          (keyboardIsVisible || _showGestureHelp)
+                              ? Icons.expand_more
+                              : Icons.expand_less,
+                          color: Colors.white,
+                          size: iconSize,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
+        );
+      }),
+    );
+  }
+
   Widget _bottomWidget() => _showGestureHelp
       ? getGestureHelp()
       : (_showBar && gFFI.ffiModel.pi.displays.isNotEmpty
@@ -869,7 +954,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           floatingActionButtonLocation: keyboardIsVisible
               ? FABLocation(FloatingActionButtonLocation.endFloat, 0, -35)
               : null,
-          floatingActionButton: !showActionButton
+          floatingActionButton: (!showActionButton || isOhos)
               ? null
               : FloatingActionButton(
                   mini: !keyboardIsVisible,
@@ -880,20 +965,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     color: Colors.white,
                   ),
                   backgroundColor: MyTheme.accent,
-                  onPressed: () {
-                    setState(() {
-                      if (keyboardIsVisible) {
-                        _showEdit = false;
-                        gFFI.invokeMethod("enable_soft_keyboard", false);
-                        _mobileFocusNode.unfocus();
-                        _physicalFocusNode.requestFocus();
-                      } else if (_showGestureHelp) {
-                        _showGestureHelp = false;
-                      } else {
-                        _showBar = !_showBar;
-                      }
-                    });
-                  }),
+                  onPressed: () => _onActionButtonPressed(keyboardIsVisible)),
           bottomNavigationBar: isOhos
               ? (miniWindow
                   ? const SizedBox.shrink()
@@ -931,6 +1003,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                         gFFI.ffiModel.tryShowAndroidActionsOverlay();
                         return const SizedBox.shrink();
                       }(),
+                    if (showActionButton)
+                      _buildOhosDraggableActionButton(keyboardIsVisible),
                   ])
                 : buildRemoteOverlay(),
           )),
