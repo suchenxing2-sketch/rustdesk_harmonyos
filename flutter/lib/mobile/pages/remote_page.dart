@@ -812,13 +812,14 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Widget _buildOhosDraggableActionButton(bool keyboardIsVisible) {
     final double size = keyboardIsVisible ? 39.0 : 28.0; // 70% of 56 / 40
     const double iconSize = 17.0; // ~70% of 24
-    const double hitPadding = 8.0; // Expand touch target without enlarging visual circle
-    // Keep the button out of HarmonyOS left/right back-swipe and bottom
-    // home/dock gesture zones so it never gets stuck and un-draggable.
+    // Expand the invisible drag/tap target inward (left & top) only, so the
+    // visual circle stays flush in the bottom-right corner without blocking
+    // more screen area while giving fingers an easier grip outside OS edges.
+    const double inwardHitPad = 12.0;
     const double edgeMarginLeft = 24.0;
-    const double edgeMarginRight = 24.0;
-    const double edgeMarginBottom = 22.0;
-    const double edgeMarginTop = 8.0;
+    const double edgeMarginRight = 4.0;
+    const double edgeMarginBottom = 2.0;
+    const double edgeMarginTop = 4.0;
 
     return Positioned.fill(
       child: LayoutBuilder(builder: (context, constraints) {
@@ -826,7 +827,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             .clamp(edgeMarginRight, double.infinity);
         final maxBottom = (constraints.maxHeight - size - edgeMarginTop)
             .clamp(edgeMarginBottom, double.infinity);
-        // Default position: bottom-right corner, just outside system gesture edges.
+        // Default position: tucked flush in the very bottom-right corner
+        // right under the taskbar clock (right=4, bottom=2).
         final defaultRight = edgeMarginRight;
         final defaultBottom = keyboardIsVisible ? 51.0 : edgeMarginBottom;
 
@@ -842,8 +844,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               fit: StackFit.expand,
               children: [
                 Positioned(
-                  right: currentRight - hitPadding,
-                  bottom: currentBottom - hitPadding,
+                  right: currentRight,
+                  bottom: currentBottom,
                   child: Listener(
                     behavior: HitTestBehavior.opaque,
                     onPointerDown: (e) {
@@ -886,7 +888,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       _ohosActionBtnMoved = false;
                     },
                     child: Padding(
-                      padding: const EdgeInsets.all(hitPadding),
+                      padding: const EdgeInsets.only(
+                        left: inwardHitPad,
+                        top: inwardHitPad,
+                      ),
                       child: Material(
                         type: MaterialType.circle,
                         color: MyTheme.accent,
