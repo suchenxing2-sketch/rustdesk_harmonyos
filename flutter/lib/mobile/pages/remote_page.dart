@@ -1366,6 +1366,23 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
+              // Pop the floating action button out to a safe center-lower spot
+              // so it can be dragged freely when tucked in a corner edge zone.
+              if (isOhos)
+                IconButton(
+                  color: Colors.white,
+                  tooltip: '弹出箭头',
+                  icon: Icon(Icons.open_with),
+                  onPressed: () {
+                    final screenSize = MediaQuery.of(context).size;
+                    final right =
+                        ((screenSize.width - 28.0) * 0.5).clamp(24.0, 2000.0);
+                    final bottom =
+                        (screenSize.height * 0.35).clamp(80.0, 2000.0);
+                    _ohosActionBtnOffset.value = Offset(right, bottom);
+                    setState(() => _showBar = false);
+                  },
+                ),
               // Fit the remote screen back into the viewport and center it:
               // recovers from pinch-zoom and panning in one tap.
               IconButton(
