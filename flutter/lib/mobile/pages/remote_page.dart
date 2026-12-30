@@ -133,6 +133,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   final ValueNotifier<Offset?> _ohosActionBtnOffset = ValueNotifier<Offset?>(null);
   Offset? _ohosActionBtnDownGlobal;
   bool _ohosActionBtnMoved = false;
+  // Raw touch tracking for HarmonyOS 3-finger horizontal desktop switching.
+  // Lives outside the physicalMouse branch so it works even with a BT mouse.
+  final Map<int, Offset> _ohosTouchPoints = <int, Offset>{};
+  Offset? _ohosThreeFingerStartCenter;
+  bool _ohosThreeFingerTriggered = false;
+  static const double _kOhosThreeFingerSwipeThreshold = 55.0;
 
   @override
   void setState(VoidCallback fn) {
@@ -892,6 +898,69 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     );
   }
 
+  Offset _ohosTouchCenter() {
+    double sx = 0;
+    double sy = 0;
+    for (final p in _ohosTouchPoints.values) {
+      sx += p.dx;
+      sy += p.dy;
+    }
+    final n = _ohosTouchPoints.length;
+    return n == 0 ? Offset.zero : Offset(sx / n, sy / n);
+  }
+
+  Widget _wrapOhosThreeFingerSwipe(Widget child) {
+    if (!isOhos) return child;
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (e) {
+        if (e.kind != PointerDeviceKind.touch) return;
+        _ohosTouchPoints[e.pointer] = e.position;
+        if (_ohosTouchPoints.length == 3) {
+          _ohosThreeFingerStartCenter = _ohosTouchCenter();
+          _ohosThreeFingerTriggered = false;
+        }
+      },
+      onPointerMove: (e) {
+        if (e.kind != PointerDeviceKind.touch) return;
+        if (!_ohosTouchPoints.containsKey(e.pointer)) return;
+        _ohosTouchPoints[e.pointer] = e.position;
+        if (_ohosTouchPoints.length == 3 && !_ohosThreeFingerTriggered) {
+          final start = _ohosThreeFingerStartCenter;
+          if (start == null) {
+            _ohosThreeFingerStartCenter = _ohosTouchCenter();
+            return;
+          }
+          final delta = _ohosTouchCenter() - start;
+          if (delta.dx.abs() >= _kOhosThreeFingerSwipeThreshold &&
+              delta.dx.abs() > delta.dy.abs() * 1.3) {
+            _ohosThreeFingerTriggered = true;
+            final toRight = delta.dx < 0;
+            inputModel.sendWindowsSwitchDesktop(toRight: toRight);
+            showToast(toRight ? '切换桌面 →' : '← 切换桌面');
+          }
+        }
+      },
+      onPointerUp: (e) {
+        if (e.kind != PointerDeviceKind.touch) return;
+        _ohosTouchPoints.remove(e.pointer);
+        if (_ohosTouchPoints.length < 3) {
+          _ohosThreeFingerStartCenter = null;
+          _ohosThreeFingerTriggered = false;
+        }
+      },
+      onPointerCancel: (e) {
+        if (e.kind != PointerDeviceKind.touch) return;
+        _ohosTouchPoints.remove(e.pointer);
+        if (_ohosTouchPoints.length < 3) {
+          _ohosThreeFingerStartCenter = null;
+          _ohosThreeFingerTriggered = false;
+        }
+      },
+      child: child,
+    );
+  }
+
   Widget _bottomWidget() => _showGestureHelp
       ? getGestureHelp()
       : (_showBar && gFFI.ffiModel.pi.displays.isNotEmpty
@@ -928,13 +997,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             }
             return Container(
               color: MyTheme.canvasColor,
-              child: withKeyHelpTools(physicalMouse
+              child: _wrapOhosThreeFingerSwipe(withKeyHelpTools(physicalMouse
                   ? getBodyForMobile()
                   : RawTouchGestureDetectorRegion(
                       child: getBodyForMobile(),
                       ffi: gFFI,
                       ohosDragSelectMode: _ohosDragSelectMode,
-                    )),
+                    ))),
             );
           });
         });
