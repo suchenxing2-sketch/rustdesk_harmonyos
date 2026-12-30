@@ -199,21 +199,43 @@ class OhosDirectTransfer {
 
     try {
       if (isImage) {
-        showToast('收到图片：$name，请在弹窗中确认存入图库');
-        final res = await _kPlatformChannel.invokeMapMethod<String, dynamic>(
-          'saveImageToGallery',
-          {'tempPath': tempPath, 'filename': name},
-        );
-        if (res != null && res['ok'] == true) {
-          showToast('已存入图库：$name');
-        } else {
-          showToast('已取消保存图片：$name');
+        showToast('收到图片：$name，正在保存到图库…');
+        bool savedToGallery = false;
+        bool userCancelled = false;
+        try {
+          final res = await _kPlatformChannel
+              .invokeMapMethod<String, dynamic>(
+                'saveImageToGallery',
+                {'tempPath': tempPath, 'filename': name},
+              )
+              .timeout(const Duration(seconds: 30));
+          if (res != null && res['ok'] == true) {
+            savedToGallery = true;
+            showToast('已存入图库：${res['name'] ?? name}');
+          } else if (res != null && res['cancelled'] == true) {
+            userCancelled = true;
+            showToast('已取消存入图库，图片未保存');
+          }
+        } catch (e) {
+          showToast('图库弹窗失败($e)，自动改存 下载/Resk直传');
+        }
+        if (!savedToGallery && !userCancelled) {
+          final res = await _kPlatformChannel
+              .invokeMapMethod<String, dynamic>(
+                'saveToDownloadDir',
+                {'tempPath': tempPath, 'filename': name},
+              )
+              .timeout(const Duration(seconds: 20));
+          final finalName = res?['name'] as String? ?? name;
+          showToast('已改存：$finalName（下载/Resk直传）');
         }
       } else {
-        final res = await _kPlatformChannel.invokeMapMethod<String, dynamic>(
-          'saveToDownloadDir',
-          {'tempPath': tempPath, 'filename': name},
-        );
+        final res = await _kPlatformChannel
+            .invokeMapMethod<String, dynamic>(
+              'saveToDownloadDir',
+              {'tempPath': tempPath, 'filename': name},
+            )
+            .timeout(const Duration(seconds: 20));
         final finalName = res?['name'] as String? ?? name;
         showToast('已收到文件：$finalName（下载/Resk直传）');
       }
@@ -223,8 +245,6 @@ class OhosDirectTransfer {
       try {
         await File(tempPath).delete();
       } catch (_) {}
-      // Ack on fatal save error only if not transient? Keep retrying if desired;
-      // here we ack to avoid infinite popup loops on unsupported files.
       await _ackItem(host, id);
     }
   }

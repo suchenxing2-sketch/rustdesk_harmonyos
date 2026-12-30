@@ -301,9 +301,11 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
     const clean = this.sanitizeTransferName(filename);
     const dot = clean.lastIndexOf('.');
     const rawStem = dot > 0 ? clean.substring(0, dot) : clean;
-    const ext = (dot > 0 ? clean.substring(dot + 1) : 'jpg').toLowerCase();
-    const title = rawStem.length > 0 ? rawStem.substring(0, 120) : `resk_${Date.now()}`;
+    const ext = (dot > 0 ? clean.substring(dot + 1) : 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
+    const safeTitle = rawStem.replace(/[^a-zA-Z0-9_\-\u4e00-\u9fa5]/g, '_').replace(/_+/g, '_').substring(0, 60);
+    const title = safeTitle.length > 0 ? safeTitle : `resk_${Date.now()}`;
     const srcUri = fileUri.getUriFromPath(tempPath);
+    console.warn(`ReskTransfer saveImageToGallery start: title=${title} ext=${ext} srcUri=${srcUri}`);
     const phHelper = photoAccessHelper.getPhotoAccessHelper(context);
     const config: photoAccessHelper.PhotoCreationConfig = {
       title: title,
@@ -312,6 +314,7 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
       subtype: photoAccessHelper.PhotoSubtype.DEFAULT,
     };
     const desUris = await phHelper.showAssetsCreationDialog([srcUri], [config]);
+    console.warn(`ReskTransfer showAssetsCreationDialog returned count=${desUris.length}`);
     const res = new Map<string, Object>();
     if (desUris.length === 0) {
       res.set('ok', false);
@@ -330,8 +333,9 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
       fileIo.unlinkSync(tempPath);
     } catch (_) {
     }
+    console.warn(`ReskTransfer saveImageToGallery OK: ${title}.${ext}`);
     res.set('ok', true);
-    res.set('name', clean);
+    res.set('name', `${title}.${ext}`);
     return res;
   }
 
