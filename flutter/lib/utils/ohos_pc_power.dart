@@ -87,3 +87,26 @@ Future<void> confirmAndRebootOhosPc(BuildContext context) async {
     client.close(force: true);
   }
 }
+
+/// Switch Windows virtual desktop directly via the PC helper (`POST /switch-desktop`
+/// on port 21120). Returns true when handled by the PC helper.
+Future<bool> switchOhosPcDesktop({required bool toRight}) async {
+  if (!isOhos) return false;
+  final host = await _resolveDirectPcHost();
+  if (host == null) return false;
+  final client = HttpClient()..connectionTimeout = const Duration(milliseconds: 1200);
+  try {
+    final uri = Uri.http('$host:$_kReskControlPort', '/switch-desktop');
+    final req = await client.postUrl(uri).timeout(const Duration(milliseconds: 1200));
+    req.headers.set('X-Resk-Action', _kReskRebootAction);
+    req.headers.contentType = ContentType.json;
+    req.write(jsonEncode({'dir': toRight ? 'right' : 'left'}));
+    final resp = await req.close().timeout(const Duration(milliseconds: 1200));
+    await resp.drain<void>().timeout(const Duration(milliseconds: 800));
+    return resp.statusCode == 200;
+  } catch (_) {
+    return false;
+  } finally {
+    client.close(force: true);
+  }
+}

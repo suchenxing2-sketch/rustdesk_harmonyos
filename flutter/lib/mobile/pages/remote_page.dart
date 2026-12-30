@@ -938,8 +938,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               delta.dx.abs() > delta.dy.abs() * 1.3) {
             _ohosThreeFingerTriggered = true;
             final toRight = delta.dx < 0;
-            inputModel.sendWindowsSwitchDesktop(toRight: toRight);
             showToast(toRight ? '切换桌面 →' : '← 切换桌面');
+            unawaited(() async {
+              final ok = await switchOhosPcDesktop(toRight: toRight);
+              if (!ok) {
+                inputModel.sendWindowsSwitchDesktop(toRight: toRight);
+              }
+            }());
           }
         }
       },
