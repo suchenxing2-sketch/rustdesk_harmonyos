@@ -1365,6 +1365,21 @@ class InputModel {
         command: command);
   }
 
+  /// Switch Windows virtual desktop (Win + Ctrl + Left/Right) without mutating
+  /// the tracked modifier state so modifiers can never get stuck.
+  void sendWindowsSwitchDesktop({required bool toRight}) {
+    if (!keyboardPerm || isViewCamera) return;
+    bind.sessionInputKey(
+        sessionId: sessionId,
+        name: toRight ? 'VK_RIGHT' : 'VK_LEFT',
+        down: false,
+        press: true,
+        alt: false,
+        ctrl: true,
+        shift: false,
+        command: true);
+  }
+
   static Map<String, dynamic> getMouseEventMove() => {
         'type': _kMouseEventMove,
         'buttons': 0,

@@ -140,6 +140,12 @@ class _RawTouchGestureDetectorRegionState
   bool _touchModePanStarted = false;
   Offset _doubleFinerTapPosition = Offset.zero;
 
+  // HarmonyOS three-finger horizontal swipe to switch Windows virtual desktops.
+  static const double _kThreeFingerSwipeThreshold = 60.0;
+  bool _ohosThreeFingerActive = false;
+  bool _ohosThreeFingerTriggered = false;
+  Offset _ohosThreeFingerStart = Offset.zero;
+
   // For mouse mode, we need to block the events when the cursor is in a blocked area.
   // So we need to cache the last tap down position.
   Offset? _lastTapDownPositionForMouseMode;
@@ -613,7 +619,14 @@ class _RawTouchGestureDetectorRegionState
     // A second finger takes over: drop a pending one-finger swipe.
     _oneFingerSwipeMode = _OneFingerSwipeMode.none;
     _touchModePanStarted = false;
+    _ohosThreeFingerActive = false;
+    _ohosThreeFingerTriggered = false;
     if (isNotTouchBasedDevice()) {
+      return;
+    }
+    if (isOhos && d.pointerCount == 3) {
+      _ohosThreeFingerActive = true;
+      _ohosThreeFingerStart = d.focalPoint;
       return;
     }
     if (isSpecialHoldDragActive) {
@@ -624,6 +637,23 @@ class _RawTouchGestureDetectorRegionState
 
   onTwoFingerScaleUpdate(ScaleUpdateDetails d) async {
     if (isNotTouchBasedDevice()) {
+      return;
+    }
+
+    if (isOhos && (d.pointerCount >= 3 || _ohosThreeFingerActive)) {
+      if (!_ohosThreeFingerActive) {
+        _ohosThreeFingerActive = true;
+        _ohosThreeFingerStart = d.focalPoint;
+      }
+      if (!_ohosThreeFingerTriggered && d.pointerCount == 3) {
+        final delta = d.focalPoint - _ohosThreeFingerStart;
+        if (delta.dx.abs() >= _kThreeFingerSwipeThreshold &&
+            delta.dx.abs() > delta.dy.abs() * 1.4) {
+          _ohosThreeFingerTriggered = true;
+          final toRight = delta.dx < 0;
+          inputModel.sendWindowsSwitchDesktop(toRight: toRight);
+        }
+      }
       return;
     }
 
@@ -674,6 +704,8 @@ class _RawTouchGestureDetectorRegionState
       _scale = 1;
       _oneFingerSwipeMode = _OneFingerSwipeMode.none;
       _touchModePanStarted = false;
+      _ohosThreeFingerActive = false;
+      _ohosThreeFingerTriggered = false;
       // No idea why we need to set the view style to "" here.
       // bind.sessionSetViewStyle(sessionId: sessionId, value: "");
     }
