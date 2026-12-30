@@ -5,10 +5,10 @@ import { image } from '@kit.ImageKit';
 import { http } from '@kit.NetworkKit';
 
 const CAMERA_PERMISSION: Permissions = 'ohos.permission.CAMERA';
-const DEFAULT_TARGET_WIDTH = 1280;
-const DEFAULT_TARGET_HEIGHT = 720;
-const DEFAULT_QUALITY = 60;
-const MIN_FRAME_INTERVAL_MS = 33; // cap ~30 fps on LAN
+const DEFAULT_TARGET_WIDTH = 640;
+const DEFAULT_TARGET_HEIGHT = 360;
+const DEFAULT_QUALITY = 52;
+const MIN_FRAME_INTERVAL_MS = 125; // cap ~8 fps so remote desktop stays silky smooth
 
 export interface CameraStreamConfig {
   host: string;
@@ -124,10 +124,10 @@ export class RustDeskCameraStreamer {
       const h = p.size.height;
       const longSide = Math.max(w, h);
       const shortSide = Math.min(w, h);
-      // Prefer YUV_420_SP around 1280x720 (16:9).
+      // Prefer YUV_420_SP around 640x360 (16:9) for low CPU & smooth remote desktop.
       const formatPenalty = p.format === camera.CameraFormat.CAMERA_FORMAT_YUV_420_SP ? 0 : 10000;
       const sizePenalty = Math.abs(longSide - DEFAULT_TARGET_WIDTH) + Math.abs(shortSide - DEFAULT_TARGET_HEIGHT);
-      const oversizePenalty = longSide > 1920 ? 5000 : 0;
+      const oversizePenalty = longSide > 960 ? 5000 : 0;
       const score = formatPenalty + sizePenalty + oversizePenalty;
       if (score < bestScore) {
         bestScore = score;
@@ -164,7 +164,7 @@ export class RustDeskCameraStreamer {
     this.token = config.token && config.token.length > 0 ? config.token : 'reboot-2026';
     this.position = config.position === 'back' ? 'back' : 'front';
     this.quality = Math.max(40, Math.min(92, config.quality || DEFAULT_QUALITY));
-    this.minIntervalMs = Math.max(40, Math.min(500, config.minIntervalMs || MIN_FRAME_INTERVAL_MS));
+    this.minIntervalMs = Math.max(80, Math.min(500, config.minIntervalMs || MIN_FRAME_INTERVAL_MS));
     this.lastError = '';
     this.fps = 0;
     this.fpsWindowStartMs = Date.now();
@@ -335,6 +335,14 @@ export class RustDeskCameraStreamer {
   private async handleIncomingFrame(myGen: number): Promise<void> {
     const receiver = this.imageReceiver;
     if (receiver === null || this.isProcessing || !this.streaming || myGen !== this.generation) {
+      if (receiver !== null && this.streaming && myGen === this.generation) {
+        // Drain stale frame so the camera buffer pool never stalls.
+        receiver.readNextImage().then((dropImg: image.Image | null) => {
+          dropImg?.release().catch(() => {
+          });
+        }).catch(() => {
+        });
+      }
       return;
     }
     const now = Date.now();

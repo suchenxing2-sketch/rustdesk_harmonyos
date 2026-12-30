@@ -35,7 +35,7 @@ class _CameraTarget {
 class OhosCameraStreamController {
   OhosCameraStreamController._();
 
-  static bool autoEnabled = true;
+  static bool autoEnabled = false;
   static String position = 'back';
   static bool streaming = false;
   static String lastModeLabel = '';
@@ -124,8 +124,8 @@ class OhosCameraStreamController {
         return _CameraTarget(
           host: directHost,
           baseUrl: 'http://$directHost:$kReskCameraPort',
-          quality: 60,
-          minIntervalMs: 33,
+          quality: 52,
+          minIntervalMs: 125,
           modeLabel: '局域网直连',
         );
       }
@@ -137,8 +137,8 @@ class OhosCameraStreamController {
         return _CameraTarget(
           host: '',
           baseUrl: cloudUrl,
-          quality: 60,
-          minIntervalMs: 100,
+          quality: 48,
+          minIntervalMs: 200,
           modeLabel: '云端隧道(备用)',
         );
       }
@@ -153,8 +153,8 @@ class OhosCameraStreamController {
     return _CameraTarget(
       host: '',
       baseUrl: cloudUrl,
-      quality: 60,
-      minIntervalMs: 100,
+      quality: 48,
+      minIntervalMs: 200,
       modeLabel: '云端隧道',
     );
   }
