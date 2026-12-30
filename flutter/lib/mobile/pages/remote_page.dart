@@ -795,24 +795,29 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Widget _buildOhosDraggableActionButton(bool keyboardIsVisible) {
     final double size = keyboardIsVisible ? 39.0 : 28.0; // 70% of 56 / 40
     const double iconSize = 17.0; // ~70% of 24
-    final double defaultBottom = keyboardIsVisible ? 51.0 : 16.0;
+    final double defaultBottom = keyboardIsVisible ? 51.0 : 20.0;
     const double defaultRight = 16.0;
-    const double edgeMargin = 4.0;
+    // Keep clear of HarmonyOS system edge-back / bottom home-bar gesture zones
+    // so the button never gets trapped where the OS swallows drag events.
+    const double edgeMarginLeft = 36.0;
+    const double edgeMarginRight = 16.0;
+    const double edgeMarginBottom = 20.0;
+    const double edgeMarginTop = 20.0;
 
     return Positioned.fill(
       child: LayoutBuilder(builder: (context, constraints) {
-        final maxRight = (constraints.maxWidth - size - edgeMargin)
-            .clamp(edgeMargin, double.infinity);
-        final maxBottom = (constraints.maxHeight - size - edgeMargin)
-            .clamp(edgeMargin, double.infinity);
+        final maxRight = (constraints.maxWidth - size - edgeMarginLeft)
+            .clamp(edgeMarginRight, double.infinity);
+        final maxBottom = (constraints.maxHeight - size - edgeMarginTop)
+            .clamp(edgeMarginBottom, double.infinity);
 
         return ValueListenableBuilder<Offset?>(
           valueListenable: _ohosActionBtnOffset,
           builder: (context, saved, _) {
             final currentRight =
-                (saved?.dx ?? defaultRight).clamp(edgeMargin, maxRight);
+                (saved?.dx ?? defaultRight).clamp(edgeMarginRight, maxRight);
             final currentBottom =
-                (saved?.dy ?? defaultBottom).clamp(edgeMargin, maxBottom);
+                (saved?.dy ?? defaultBottom).clamp(edgeMarginBottom, maxBottom);
 
             return Stack(
               fit: StackFit.expand,
@@ -827,9 +832,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       final base = _ohosActionBtnOffset.value ??
                           Offset(defaultRight, defaultBottom);
                       final nextRight = (base.dx - details.delta.dx)
-                          .clamp(edgeMargin, maxRight);
+                          .clamp(edgeMarginRight, maxRight);
                       final nextBottom = (base.dy - details.delta.dy)
-                          .clamp(edgeMargin, maxBottom);
+                          .clamp(edgeMarginBottom, maxBottom);
                       _ohosActionBtnOffset.value =
                           Offset(nextRight, nextBottom);
                     },
