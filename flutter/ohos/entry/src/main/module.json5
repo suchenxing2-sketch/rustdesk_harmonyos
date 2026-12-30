@@ -111,6 +111,16 @@
             "EntryAbility"
           ]
         }
+      },
+      {
+        "name": "ohos.permission.CAMERA",
+        "reason": "$string:CAMERA_reason",
+        "usedScene": {
+          "when": "inuse",
+          "abilities": [
+            "EntryAbility"
+          ]
+        }
       }
     ]
   }

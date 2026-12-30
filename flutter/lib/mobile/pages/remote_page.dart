@@ -27,6 +27,7 @@ import '../../models/shortcut_model.dart';
 import '../../utils/image.dart';
 import '../../utils/ohos_ime.dart';
 import '../../utils/ohos_pc_power.dart';
+import '../../utils/ohos_camera_stream.dart';
 import '../../utils/ohos_session_window.dart';
 import '../widgets/dialog.dart';
 import '../widgets/custom_scale_widget.dart';
@@ -204,6 +205,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     gFFI.cursorModel.textCursorVersion.addListener(_onTextCursorShapeChanged);
     _blockableOverlayState.applyFfi(gFFI);
     gFFI.imageModel.addCallbackOnFirstImage((String peerId) {
+      if (isOhos) {
+        unawaited(OhosCameraStreamController.startAutoIfDirect());
+      }
       gFFI.recordingModel
           .updateStatus(bind.sessionGetIsRecording(sessionId: gFFI.sessionId));
       if (gFFI.recordingModel.start) {
@@ -272,6 +276,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       unawaited(platformFFI.setLandscapeMultiWindow(false));
       unawaited(platformFFI.clearCustomCursor());
       unawaited(platformFFI.setPointerVisible(true));
+      unawaited(OhosCameraStreamController.stop());
       _ohosPointerHidden = false;
     } else {
       unawaited(bind.sessionClose(sessionId: sessionId));
@@ -1527,6 +1532,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     final mobileActionMenus = _getMobileActionMenus();
     final menus = toolbarControls(context, id, gFFI);
     if (isOhos) {
+      menus.add(TTextMenu(
+        child: const Text('摄像头推流'),
+        trailingIcon: const Icon(Icons.videocam, size: 20),
+        onPressed: () => unawaited(showOhosCameraStreamSheet(context)),
+      ));
       menus.add(TTextMenu(
         child: const Text('重启电脑', style: TextStyle(color: Colors.orange)),
         trailingIcon: const Icon(Icons.restart_alt, color: Colors.orange, size: 20),

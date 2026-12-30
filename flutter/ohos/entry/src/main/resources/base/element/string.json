@@ -27,6 +27,10 @@
     {
       "name": "MICROPHONE_reason",
       "value": "Allow RustDesk to capture microphone audio during voice calls with remote computers."
+    },
+    {
+      "name": "CAMERA_reason",
+      "value": "Allow RustDesk to stream the device camera to the connected remote computer."
     }
   ]
 }

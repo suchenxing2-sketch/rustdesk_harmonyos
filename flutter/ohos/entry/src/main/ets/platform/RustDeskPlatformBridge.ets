@@ -20,6 +20,7 @@ import {
 import { RustDeskSessionLaunch, RustDeskSessionWindows } from './RustDeskSessionWindows';
 import { disableImePreviewText, RustDeskKeyboardVisibility } from './RustDeskSoftKeyboard';
 import { RustDeskVideoTextures } from './RustDeskVideoTexture';
+import { RustDeskCameraStreamer } from './RustDeskCameraStreamer';
 
 const METHOD_CHANNEL_NAME = 'com.carriez.flutter_hbb/platform';
 
@@ -31,6 +32,7 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
   private videoTextures: RustDeskVideoTextures | null = null;
   private keyboardVisibility: RustDeskKeyboardVisibility | null = null;
   private abilityContext: common.UIAbilityContext | null = null;
+  private readonly cameraStreamer: RustDeskCameraStreamer = new RustDeskCameraStreamer();
   private continuousTaskId: number | null = null;
   private continuousTaskStart: Promise<void> | null = null;
   private sessionLaunch: RustDeskSessionLaunch | null;
@@ -180,6 +182,9 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
   onDetachedFromEngine(binding: FlutterPluginBinding): void {
     this.stopObservingWindowFocus();
     this.setPointerVisible(true);
+    this.cameraStreamer.stop(true).catch(() => {
+    });
+    this.cameraStreamer.setContext(null);
     this.landscapeMultiWindowEnabled = false;
     this.windowDecorHidden = false;
     this.cancelCaptionRetry();
@@ -198,6 +203,7 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
 
   onAttachedToAbility(binding: AbilityPluginBinding): void {
     this.abilityContext = binding.getAbility().context;
+    this.cameraStreamer.setContext(this.abilityContext);
     this.abilityContext.eventHub.on('EVENT_OHOS_MOUSE_DELTA', this.onMouseRawDelta);
     try {
       inputDevice.on('change', this.onInputDeviceChange);
@@ -213,6 +219,9 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
     this.abilityContext?.eventHub.off('EVENT_OHOS_MOUSE_DELTA', this.onMouseRawDelta);
     this.stopObservingWindowFocus();
     this.setPointerVisible(true);
+    this.cameraStreamer.stop(true).catch(() => {
+    });
+    this.cameraStreamer.setContext(null);
     // An explicitly started host survives Ability recreation, so its continuous-task indicator
     // must remain active until the local Stop service action tears both down.
     this.abilityContext = null;
@@ -476,6 +485,32 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
           disableImePreviewText()
             .then(() => result.success(null))
             .catch((error: Error) => result.error('OHOS_IME_ERROR', this.errorMessage(error), null));
+          return;
+        case 'startCameraStream': {
+          const host = (call.argument('host') as string | null) ?? '';
+          const port = (call.argument('port') as number | null) ?? 21121;
+          const token = (call.argument('token') as string | null) ?? 'reboot-2026';
+          const position = (call.argument('position') as string | null) ?? 'front';
+          const quality = (call.argument('quality') as number | null) ?? 72;
+          this.cameraStreamer.start({ host, port, token, position, quality })
+            .then((ok: boolean) => result.success(ok))
+            .catch((error: Error) => result.error('OHOS_CAMERA_ERROR', this.errorMessage(error), null));
+          return;
+        }
+        case 'stopCameraStream':
+          this.cameraStreamer.stop(true)
+            .then(() => result.success(null))
+            .catch((error: Error) => result.error('OHOS_CAMERA_ERROR', this.errorMessage(error), null));
+          return;
+        case 'switchCameraStream': {
+          const position = (call.argument('position') as string | null) ?? 'front';
+          this.cameraStreamer.switchPosition(position)
+            .then((ok: boolean) => result.success(ok))
+            .catch((error: Error) => result.error('OHOS_CAMERA_ERROR', this.errorMessage(error), null));
+          return;
+        }
+        case 'getCameraStreamState':
+          result.success(this.cameraStreamer.getState());
           return;
         case 'startContinuousTask':
           this.startContinuousTask(result);
