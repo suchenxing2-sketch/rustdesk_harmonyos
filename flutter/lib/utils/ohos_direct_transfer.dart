@@ -385,16 +385,37 @@ Future<void> showOhosDirectTransferDialog(BuildContext context) async {
   }
 
   if (!context.mounted) return;
-  await showDialog<void>(
-    context: context,
-    barrierDismissible: true,
-    builder: (ctx) => _DirectTransferDialog(host: host),
-  );
+  String? initialStatus;
+  while (context.mounted) {
+    final action = await showDialog<String>(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => _DirectTransferDialog(
+        host: host,
+        initialStatus: initialStatus,
+      ),
+    );
+    if (action != 'pick_custom' || !context.mounted) {
+      break;
+    }
+    showToast('请在电脑弹窗中选择文件夹…');
+    final chosen = await OhosDirectTransfer._pickPcCustomFolder(host);
+    if (chosen != null && chosen.isNotEmpty) {
+      OhosDirectTransfer._lastDest = ReskTransferDest.custom;
+      OhosDirectTransfer._lastCustomDir = chosen;
+      initialStatus = '已选择：$chosen';
+    } else {
+      initialStatus = OhosDirectTransfer._lastCustomDir.isNotEmpty
+          ? '已保留上次目录：${OhosDirectTransfer._lastCustomDir}'
+          : '已取消选择文件夹';
+    }
+  }
 }
 
 class _DirectTransferDialog extends StatefulWidget {
   final String host;
-  const _DirectTransferDialog({required this.host});
+  final String? initialStatus;
+  const _DirectTransferDialog({required this.host, this.initialStatus});
 
   @override
   State<_DirectTransferDialog> createState() => _DirectTransferDialogState();
@@ -403,39 +424,22 @@ class _DirectTransferDialog extends StatefulWidget {
 class _DirectTransferDialogState extends State<_DirectTransferDialog> {
   ReskTransferDest _dest = OhosDirectTransfer._lastDest;
   String _customDir = OhosDirectTransfer._lastCustomDir;
-  bool _pickingFolder = false;
   bool _uploading = false;
-  String _statusText = '';
+  late String _statusText = widget.initialStatus ?? '';
 
-  Future<void> _selectCustomFolder() async {
-    setState(() {
-      _pickingFolder = true;
-      _statusText = '请在电脑屏幕的弹窗中选择文件夹…';
-    });
-    final chosen = await OhosDirectTransfer._pickPcCustomFolder(widget.host);
-    if (!mounted) return;
-    if (chosen != null && chosen.isNotEmpty) {
-      setState(() {
-        _dest = ReskTransferDest.custom;
-        _customDir = chosen;
-        _statusText = '已选择：$chosen';
-        _pickingFolder = false;
-      });
-      OhosDirectTransfer._lastDest = ReskTransferDest.custom;
-      OhosDirectTransfer._lastCustomDir = chosen;
-    } else {
-      setState(() {
-        _statusText = _customDir.isNotEmpty ? '已保留上次目录：$_customDir' : '已取消选择文件夹';
-        _pickingFolder = false;
-      });
-    }
+  void _selectCustomFolder() {
+    if (_uploading) return;
+    // Close this modal immediately so it doesn't cover the PC's native folder
+    // picker dialog on the remote screen; showOhosDirectTransferDialog will
+    // automatically re-open this dialog once the user finishes picking.
+    Navigator.of(context).pop('pick_custom');
   }
 
   Future<void> _pickAndSend({required bool gallery}) async {
-    if (_uploading || _pickingFolder) return;
+    if (_uploading) return;
     if (_dest == ReskTransferDest.custom && _customDir.isEmpty) {
-      await _selectCustomFolder();
-      if (_customDir.isEmpty || !mounted) return;
+      _selectCustomFolder();
+      return;
     }
 
     List<_PickedTransferItem> items;
@@ -498,7 +502,7 @@ class _DirectTransferDialogState extends State<_DirectTransferDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final busy = _uploading || _pickingFolder;
+    final busy = _uploading;
     return AlertDialog(
       title: const Row(
         children: [
@@ -545,7 +549,7 @@ class _DirectTransferDialogState extends State<_DirectTransferDialog> {
                 ChoiceChip(
                   label: const Text('自定义'),
                   selected: _dest == ReskTransferDest.custom,
-                  onSelected: busy ? null : (_) => unawaited(_selectCustomFolder()),
+                  onSelected: busy ? null : (_) => _selectCustomFolder(),
                 ),
               ],
             ),
