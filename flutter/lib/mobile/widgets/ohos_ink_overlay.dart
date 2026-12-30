@@ -2,28 +2,39 @@ import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/material.dart';
 
-/// A single ink stroke drawn on the local HarmonyOS whiteboard overlay.
+/// Eraser behavior mode on the local whiteboard overlay.
+enum OhosEraserMode {
+  /// True partial eraser: erases only the ink area touched (via BlendMode.clear).
+  partial,
+
+  /// Original whole-stroke eraser: removes any entire stroke touched.
+  stroke,
+}
+
+/// A single ink or partial-eraser stroke drawn on the HarmonyOS whiteboard overlay.
 class OhosInkStroke {
   final Color color;
-  final double baseWidth;
+  final double width;
+  final bool isEraser;
   final List<Offset> points = <Offset>[];
-  final List<double> pressures = <double>[];
 
   OhosInkStroke({
     required this.color,
-    required this.baseWidth,
+    required this.width,
+    this.isEraser = false,
   });
 }
 
-/// Controller so strokes survive toggling the annotation bar on/off during
-/// a single remote desktop session.
+/// Controller so strokes and tool settings survive toggling the annotation bar.
 class OhosInkController {
   final List<OhosInkStroke> strokes = <OhosInkStroke>[];
   final ValueNotifier<int> revision = ValueNotifier<int>(0);
   Color color = const Color(0xFFEF4444); // Whiteboard red default
-  double width = 4.0;
-  bool eraser = false;
-  bool penOnly = false; // false = stylus + finger both draw; true = pen draws, finger passes through
+  double penWidth = 4.0;
+  double eraserWidth = 28.0;
+  bool eraserActive = false;
+  OhosEraserMode eraserMode = OhosEraserMode.partial;
+  bool penOnly = false; // true = stylus draws, finger passes through; false = stylus + finger
 
   void notify() => revision.value++;
 
@@ -39,14 +50,21 @@ class OhosInkController {
     notify();
   }
 
-  bool eraseAt(Offset pos, {double radius = 22.0}) {
-    final r2 = radius * radius;
+  /// Removes entire strokes whose geometry passes within [radius] of [pos].
+  bool eraseWholeStrokeAt(Offset pos, {double? radius}) {
+    final r = radius ?? (eraserWidth * 0.5).clamp(8.0, 64.0);
+    final r2 = r * r;
     final before = strokes.length;
     strokes.removeWhere((s) {
-      for (final p in s.points) {
+      if (s.isEraser) return false;
+      for (int i = 0; i < s.points.length; i++) {
+        final p = s.points[i];
         final dx = p.dx - pos.dx;
         final dy = p.dy - pos.dy;
         if (dx * dx + dy * dy <= r2) {
+          return true;
+        }
+        if (i > 0 && _distToSegmentSq(pos, s.points[i - 1], p) <= r2) {
           return true;
         }
       }
@@ -59,19 +77,42 @@ class OhosInkController {
     return false;
   }
 
+  static double _distToSegmentSq(Offset p, Offset a, Offset b) {
+    final vx = b.dx - a.dx;
+    final vy = b.dy - a.dy;
+    final wx = p.dx - a.dx;
+    final wy = p.dy - a.dy;
+    final lenSq = vx * vx + vy * vy;
+    if (lenSq <= 0.0001) {
+      return wx * wx + wy * wy;
+    }
+    final t = ((wx * vx + wy * vy) / lenSq).clamp(0.0, 1.0);
+    final px = a.dx + t * vx;
+    final py = a.dy + t * vy;
+    final dx = p.dx - px;
+    final dy = p.dy - py;
+    return dx * dx + dy * dy;
+  }
+
   void dispose() {
     revision.dispose();
   }
 }
 
 /// Local zero-latency Seewo-whiteboard-style annotation overlay drawn directly
-/// over the remote desktop canvas. Does not send ink to the PC.
+/// over the remote desktop canvas. Supports:
+/// - Smooth anti-aliased continuous Bezier strokes (no jagged segment steps)
+/// - Partial pixel-level eraser (BlendMode.clear) AND whole-stroke eraser
+/// - Adjustable pen width and eraser width
+/// - Built-in two-finger pinch-zoom & pan directly on the remote canvas
 class OhosInkOverlay extends StatefulWidget {
   final OhosInkController controller;
   final VoidCallback onClose;
   final Future<void> Function()? onSaveToGallery;
   final Future<void> Function()? onSendToPc;
   final VoidCallback? onResetFit;
+  final void Function(double scaleDelta, Offset focalPoint, Offset panDelta)?
+      onTwoFingerTransform;
 
   const OhosInkOverlay({
     super.key,
@@ -80,6 +121,7 @@ class OhosInkOverlay extends StatefulWidget {
     this.onSaveToGallery,
     this.onSendToPc,
     this.onResetFit,
+    this.onTwoFingerTransform,
   });
 
   @override
@@ -96,90 +138,197 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
     Color(0xFFFFFFFF), // white
   ];
 
-  static const List<double> _widths = <double>[2.5, 4.5, 8.5];
+  static const List<double> _penPresets = <double>[2.0, 4.0, 8.0, 14.0];
+  static const List<double> _eraserPresets = <double>[14.0, 26.0, 42.0, 60.0];
 
   OhosInkStroke? _activeStroke;
   int? _activePointer;
-  Offset? _toolbarPos; // null = centered near top
+  Offset? _toolbarPos;
   bool _saving = false;
+  // Sub-panel expanded under toolbar: null | 'pen' | 'eraser'
+  String? _openPanel;
+
+  // Built-in two-finger pinch-zoom & pan tracking so zooming works reliably
+  // regardless of penOnly mode or connected Bluetooth mouse.
+  final Map<int, Offset> _touchPoints = <int, Offset>{};
+  double? _lastPinchDist;
+  Offset? _lastPinchCenter;
+  bool _pinching = false;
 
   bool _isStylus(PointerDeviceKind kind) =>
       kind == PointerDeviceKind.stylus ||
       kind == PointerDeviceKind.invertedStylus;
 
-  bool _shouldAccept(PointerEvent e) {
+  bool _shouldDrawWith(PointerEvent e) {
     if (_isStylus(e.kind)) return true;
     if (widget.controller.penOnly) return false;
-    return e.kind == PointerDeviceKind.touch;
+    return e.kind == PointerDeviceKind.touch && !_pinching;
   }
 
-  double _normPressure(PointerEvent e) {
-    if (!_isStylus(e.kind)) return 1.0;
-    final p = e.pressure;
-    if (p <= 0.0 || p.isNaN) return 1.0;
-    return p.clamp(0.35, 1.8);
+  void _updatePinchStateOnDown(PointerDownEvent e) {
+    if (e.kind != PointerDeviceKind.touch) return;
+    _touchPoints[e.pointer] = e.localPosition;
+    if (_touchPoints.length >= 2) {
+      // Cancel any in-progress single-finger ink stroke cleanly
+      if (_activePointer != null && _touchPoints.containsKey(_activePointer)) {
+        final s = _activeStroke;
+        if (s != null && s.points.length <= 3) {
+          widget.controller.strokes.remove(s);
+          widget.controller.notify();
+        }
+        _activePointer = null;
+        _activeStroke = null;
+      }
+      _pinching = true;
+      final pts = _touchPoints.values.take(2).toList();
+      _lastPinchDist = (pts[0] - pts[1]).distance;
+      _lastPinchCenter = (pts[0] + pts[1]) * 0.5;
+    }
+  }
+
+  void _updatePinchOnMove(PointerMoveEvent e) {
+    if (e.kind != PointerDeviceKind.touch) return;
+    if (!_touchPoints.containsKey(e.pointer)) return;
+    _touchPoints[e.pointer] = e.localPosition;
+    if (_touchPoints.length < 2) return;
+    final pts = _touchPoints.values.take(2).toList();
+    final dist = (pts[0] - pts[1]).distance;
+    final center = (pts[0] + pts[1]) * 0.5;
+    if (_lastPinchDist != null &&
+        _lastPinchCenter != null &&
+        _lastPinchDist! > 10.0 &&
+        dist > 10.0) {
+      final scaleDelta = (dist / _lastPinchDist!).clamp(0.75, 1.35);
+      final panDelta = center - _lastPinchCenter!;
+      widget.onTwoFingerTransform?.call(scaleDelta, center, panDelta);
+    }
+    _lastPinchDist = dist;
+    _lastPinchCenter = center;
+  }
+
+  void _updatePinchOnUp(PointerEvent e) {
+    if (e.kind != PointerDeviceKind.touch) return;
+    _touchPoints.remove(e.pointer);
+    if (_touchPoints.length < 2) {
+      _lastPinchDist = null;
+      _lastPinchCenter = null;
+      if (_touchPoints.isEmpty) {
+        _pinching = false;
+      }
+    }
   }
 
   void _onPointerDown(PointerDownEvent e) {
-    if (!_shouldAccept(e)) return;
+    if (_openPanel != null) {
+      setState(() => _openPanel = null);
+    }
+    _updatePinchStateOnDown(e);
+    if (_pinching) return;
+    if (!_shouldDrawWith(e)) return;
     if (_activePointer != null && _activePointer != e.pointer) return;
     _activePointer = e.pointer;
 
+    final c = widget.controller;
     final isEraser =
-        widget.controller.eraser || e.kind == PointerDeviceKind.invertedStylus;
+        c.eraserActive || e.kind == PointerDeviceKind.invertedStylus;
     if (isEraser) {
-      _activeStroke = null;
-      widget.controller.eraseAt(e.localPosition);
+      if (c.eraserMode == OhosEraserMode.stroke) {
+        _activeStroke = null;
+        c.eraseWholeStrokeAt(e.localPosition);
+      } else {
+        final s = OhosInkStroke(
+          color: Colors.transparent,
+          width: c.eraserWidth,
+          isEraser: true,
+        );
+        s.points.add(e.localPosition);
+        _activeStroke = s;
+        c.strokes.add(s);
+        c.notify();
+      }
       return;
     }
 
     final stroke = OhosInkStroke(
-      color: widget.controller.color,
-      baseWidth: widget.controller.width,
+      color: c.color,
+      width: c.penWidth,
+      isEraser: false,
     );
     stroke.points.add(e.localPosition);
-    stroke.pressures.add(_normPressure(e));
     _activeStroke = stroke;
-    widget.controller.strokes.add(stroke);
-    widget.controller.notify();
+    c.strokes.add(stroke);
+    c.notify();
   }
 
   void _onPointerMove(PointerMoveEvent e) {
-    if (_activePointer != e.pointer) return;
-    final isEraser =
-        widget.controller.eraser || e.kind == PointerDeviceKind.invertedStylus;
-    if (isEraser) {
-      widget.controller.eraseAt(e.localPosition);
+    if (e.kind == PointerDeviceKind.touch && _touchPoints.length >= 2) {
+      _updatePinchOnMove(e);
       return;
     }
+    if (_activePointer != e.pointer) return;
+
+    final c = widget.controller;
+    final isEraser =
+        c.eraserActive || e.kind == PointerDeviceKind.invertedStylus;
+    if (isEraser && c.eraserMode == OhosEraserMode.stroke) {
+      c.eraseWholeStrokeAt(e.localPosition);
+      return;
+    }
+
     final stroke = _activeStroke;
     if (stroke == null) return;
-    final last = stroke.points.isNotEmpty ? stroke.points.last : null;
-    if (last != null) {
+    if (stroke.points.isNotEmpty) {
+      final last = stroke.points.last;
       final dx = e.localPosition.dx - last.dx;
       final dy = e.localPosition.dy - last.dy;
-      if (dx * dx + dy * dy < 1.2) return;
+      if (dx * dx + dy * dy < 1.0) return;
     }
     stroke.points.add(e.localPosition);
-    stroke.pressures.add(_normPressure(e));
-    widget.controller.notify();
+    c.notify();
   }
 
   void _onPointerUp(PointerEvent e) {
+    _updatePinchOnUp(e);
     if (_activePointer != e.pointer) return;
     _activePointer = null;
     _activeStroke = null;
+  }
+
+  Widget _toolIcon({
+    required IconData icon,
+    required String tooltip,
+    required Color color,
+    required VoidCallback onPressed,
+    bool active = false,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        onTap: onPressed,
+        borderRadius: BorderRadius.circular(14),
+        child: Container(
+          width: 28,
+          height: 28,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: active ? Colors.white24 : Colors.transparent,
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Icon(icon, size: 17, color: color),
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
     final screen = MediaQuery.of(context).size;
-    final defaultTop = MediaQuery.of(context).padding.top + 12.0;
+    final defaultTop = MediaQuery.of(context).padding.top + 8.0;
 
     return Stack(
       children: [
-        // Ink drawing surface (isolated RepaintBoundary so remote video is untouched)
+        // Isolated ink drawing surface
         Positioned.fill(
           child: Listener(
             behavior:
@@ -196,218 +345,376 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
             ),
           ),
         ),
-        // Floating draggable whiteboard toolbar
+        // Compact floating draggable whiteboard toolbar
         if (!_saving)
-        Positioned(
-          left: _toolbarPos?.dx,
-          top: _toolbarPos?.dy ?? defaultTop,
-          right: _toolbarPos == null ? 0 : null,
-          child: Center(
-            child: GestureDetector(
-              onPanUpdate: (d) {
-                setState(() {
-                  final cur = _toolbarPos ??
-                      Offset((screen.width - 420).clamp(12.0, 2000.0) * 0.5,
-                          defaultTop);
-                  _toolbarPos = Offset(
-                    (cur.dx + d.delta.dx).clamp(4.0, (screen.width - 120).clamp(4.0, 4000.0)),
-                    (cur.dy + d.delta.dy).clamp(4.0, (screen.height - 56).clamp(4.0, 4000.0)),
-                  );
-                });
-              },
-              child: Material(
-                color: const Color(0xE01F2937),
-                elevation: 8,
-                borderRadius: BorderRadius.circular(24),
-                child: Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        // Drag handle hint
-                        const Padding(
-                          padding: EdgeInsets.only(right: 4),
-                          child: Icon(Icons.drag_indicator,
-                              color: Colors.white54, size: 18),
-                        ),
-                        // Color swatches
-                        for (final col in _palette)
-                          GestureDetector(
-                            onTap: () => setState(() {
-                              c.eraser = false;
-                              c.color = col;
-                            }),
-                            child: Container(
-                              margin: const EdgeInsets.symmetric(horizontal: 3),
-                              width: 22,
-                              height: 22,
-                              decoration: BoxDecoration(
-                                color: col,
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: (!c.eraser && c.color == col)
-                                      ? Colors.amberAccent
-                                      : Colors.white38,
-                                  width: (!c.eraser && c.color == col) ? 2.5 : 1,
+          Positioned(
+            left: _toolbarPos?.dx,
+            top: _toolbarPos?.dy ?? defaultTop,
+            right: _toolbarPos == null ? 0 : null,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                GestureDetector(
+                  onPanUpdate: (d) {
+                    setState(() {
+                      final cur = _toolbarPos ??
+                          Offset(
+                            (screen.width - 380).clamp(10.0, 2000.0) * 0.5,
+                            defaultTop,
+                          );
+                      _toolbarPos = Offset(
+                        (cur.dx + d.delta.dx).clamp(
+                            4.0, (screen.width - 140).clamp(4.0, 4000.0)),
+                        (cur.dy + d.delta.dy).clamp(
+                            4.0, (screen.height - 60).clamp(4.0, 4000.0)),
+                      );
+                    });
+                  },
+                  child: Material(
+                    color: const Color(0xE01F2937),
+                    elevation: 6,
+                    borderRadius: BorderRadius.circular(20),
+                    clipBehavior: Clip.antiAlias,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 4),
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.drag_indicator,
+                                color: Colors.white54, size: 15),
+                            const SizedBox(width: 4),
+                            // Color swatches (compact)
+                            for (final col in _palette)
+                              GestureDetector(
+                                onTap: () => setState(() {
+                                  c.eraserActive = false;
+                                  c.color = col;
+                                }),
+                                child: Container(
+                                  margin:
+                                      const EdgeInsets.symmetric(horizontal: 2.5),
+                                  width: 18,
+                                  height: 18,
+                                  decoration: BoxDecoration(
+                                    color: col,
+                                    shape: BoxShape.circle,
+                                    border: Border.all(
+                                      color: (!c.eraserActive && c.color == col)
+                                          ? Colors.amberAccent
+                                          : Colors.white38,
+                                      width: (!c.eraserActive && c.color == col)
+                                          ? 2.0
+                                          : 0.8,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            const SizedBox(width: 6),
+                            // Pen width popover trigger
+                            _toolIcon(
+                              icon: Icons.brush,
+                              tooltip: '画笔粗细 (${c.penWidth.round()}px)',
+                              color: !c.eraserActive
+                                  ? Colors.amberAccent
+                                  : Colors.white70,
+                              active: _openPanel == 'pen',
+                              onPressed: () => setState(() {
+                                c.eraserActive = false;
+                                _openPanel =
+                                    _openPanel == 'pen' ? null : 'pen';
+                              }),
+                            ),
+                            // Eraser mode + width popover trigger
+                            _toolIcon(
+                              icon: c.eraserMode == OhosEraserMode.partial
+                                  ? Icons.cleaning_services
+                                  : Icons.auto_fix_normal,
+                              tooltip: c.eraserMode == OhosEraserMode.partial
+                                  ? '局部橡皮 (${c.eraserWidth.round()}px)'
+                                  : '整笔橡皮 (${c.eraserWidth.round()}px)',
+                              color: c.eraserActive
+                                  ? Colors.amberAccent
+                                  : Colors.white70,
+                              active: _openPanel == 'eraser',
+                              onPressed: () => setState(() {
+                                if (!c.eraserActive) {
+                                  c.eraserActive = true;
+                                  _openPanel = 'eraser';
+                                } else {
+                                  _openPanel =
+                                      _openPanel == 'eraser' ? null : 'eraser';
+                                }
+                              }),
+                            ),
+                            const SizedBox(width: 2),
+                            // Pen-only vs Pen+Finger
+                            InkWell(
+                              borderRadius: BorderRadius.circular(10),
+                              onTap: () =>
+                                  setState(() => c.penOnly = !c.penOnly),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 6, vertical: 4),
+                                child: Text(
+                                  c.penOnly ? '只认笔' : '笔+指',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w500,
+                                    color: c.penOnly
+                                        ? Colors.lightBlueAccent
+                                        : Colors.white70,
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                        const SizedBox(width: 6),
-                        // Stroke widths
-                        for (final w in _widths)
-                          GestureDetector(
-                            onTap: () => setState(() {
-                              c.eraser = false;
-                              c.width = w;
-                            }),
-                            child: Container(
-                              margin: const EdgeInsets.symmetric(horizontal: 3),
-                              width: 24,
-                              height: 24,
-                              alignment: Alignment.center,
-                              decoration: BoxDecoration(
-                                color: (!c.eraser && c.width == w)
-                                    ? Colors.white24
-                                    : Colors.transparent,
-                                shape: BoxShape.circle,
-                              ),
-                              child: Container(
-                                width: (w * 1.4).clamp(5.0, 14.0),
-                                height: (w * 1.4).clamp(5.0, 14.0),
-                                decoration: BoxDecoration(
-                                  color: c.color == const Color(0xFF111827)
-                                      ? Colors.white
-                                      : c.color,
-                                  shape: BoxShape.circle,
-                                ),
-                              ),
+                            _toolIcon(
+                              icon: Icons.undo,
+                              tooltip: '撤销',
+                              color: Colors.white,
+                              onPressed: c.undo,
                             ),
-                          ),
-                        const SizedBox(width: 4),
-                        // Eraser
-                        IconButton(
-                          visualDensity: VisualDensity.compact,
-                          padding: EdgeInsets.zero,
-                          constraints:
-                              const BoxConstraints(minWidth: 32, minHeight: 32),
-                          tooltip: '橡皮擦',
-                          color: c.eraser ? Colors.amberAccent : Colors.white,
-                          icon: const Icon(Icons.cleaning_services, size: 19),
-                          onPressed: () => setState(() => c.eraser = !c.eraser),
+                            _toolIcon(
+                              icon: Icons.delete_outline,
+                              tooltip: '清空',
+                              color: Colors.white,
+                              onPressed: c.clear,
+                            ),
+                            if (widget.onSaveToGallery != null)
+                              _toolIcon(
+                                icon: Icons.save_alt,
+                                tooltip: '存图库',
+                                color: Colors.lightGreenAccent,
+                                onPressed: () async {
+                                  setState(() {
+                                    _openPanel = null;
+                                    _saving = true;
+                                  });
+                                  await WidgetsBinding.instance.endOfFrame;
+                                  try {
+                                    await widget.onSaveToGallery!();
+                                  } finally {
+                                    if (mounted) {
+                                      setState(() => _saving = false);
+                                    }
+                                  }
+                                },
+                              ),
+                            if (widget.onSendToPc != null)
+                              _toolIcon(
+                                icon: Icons.upload_file,
+                                tooltip: '传电脑',
+                                color: Colors.lightBlueAccent,
+                                onPressed: () async {
+                                  setState(() {
+                                    _openPanel = null;
+                                    _saving = true;
+                                  });
+                                  await WidgetsBinding.instance.endOfFrame;
+                                  try {
+                                    await widget.onSendToPc!();
+                                  } finally {
+                                    if (mounted) {
+                                      setState(() => _saving = false);
+                                    }
+                                  }
+                                },
+                              ),
+                            if (widget.onResetFit != null)
+                              _toolIcon(
+                                icon: Icons.fit_screen,
+                                tooltip: '复位画面',
+                                color: Colors.white,
+                                onPressed: widget.onResetFit!,
+                              ),
+                            _toolIcon(
+                              icon: Icons.close,
+                              tooltip: '退出批注',
+                              color: Colors.white70,
+                              onPressed: widget.onClose,
+                            ),
+                          ],
                         ),
-                        // Pen-only vs Pen+Finger toggle
-                        TextButton(
-                          style: TextButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                            minimumSize: const Size(0, 28),
-                            foregroundColor:
-                                c.penOnly ? Colors.lightBlueAccent : Colors.white70,
-                          ),
-                          onPressed: () =>
-                              setState(() => c.penOnly = !c.penOnly),
-                          child: Text(
-                            c.penOnly ? '只认笔' : '笔+指',
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                        ),
-                        // Undo
-                        IconButton(
-                          visualDensity: VisualDensity.compact,
-                          padding: EdgeInsets.zero,
-                          constraints:
-                              const BoxConstraints(minWidth: 32, minHeight: 32),
-                          tooltip: '撤销',
-                          color: Colors.white,
-                          icon: const Icon(Icons.undo, size: 19),
-                          onPressed: c.undo,
-                        ),
-                        // Clear all
-                        IconButton(
-                          visualDensity: VisualDensity.compact,
-                          padding: EdgeInsets.zero,
-                          constraints:
-                              const BoxConstraints(minWidth: 32, minHeight: 32),
-                          tooltip: '清空',
-                          color: Colors.white,
-                          icon: const Icon(Icons.delete_outline, size: 19),
-                          onPressed: c.clear,
-                        ),
-                        // Save annotated screenshot to Gallery
-                        if (widget.onSaveToGallery != null)
-                          IconButton(
-                            visualDensity: VisualDensity.compact,
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints(
-                                minWidth: 32, minHeight: 32),
-                            tooltip: '存图库',
-                            color: Colors.lightGreenAccent,
-                            icon: const Icon(Icons.save_alt, size: 19),
-                            onPressed: () async {
-                              setState(() => _saving = true);
-                              await WidgetsBinding.instance.endOfFrame;
-                              try {
-                                await widget.onSaveToGallery!();
-                              } finally {
-                                if (mounted) setState(() => _saving = false);
-                              }
-                            },
-                          ),
-                        // Upload annotated screenshot directly to PC
-                        if (widget.onSendToPc != null)
-                          IconButton(
-                            visualDensity: VisualDensity.compact,
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints(
-                                minWidth: 32, minHeight: 32),
-                            tooltip: '传电脑',
-                            color: Colors.lightBlueAccent,
-                            icon: const Icon(Icons.upload_file, size: 19),
-                            onPressed: () async {
-                              setState(() => _saving = true);
-                              await WidgetsBinding.instance.endOfFrame;
-                              try {
-                                await widget.onSendToPc!();
-                              } finally {
-                                if (mounted) setState(() => _saving = false);
-                              }
-                            },
-                          ),
-                        // Reset remote canvas zoom/pan back to fit screen
-                        if (widget.onResetFit != null)
-                          IconButton(
-                            visualDensity: VisualDensity.compact,
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints(
-                                minWidth: 32, minHeight: 32),
-                            tooltip: '复位画面',
-                            color: Colors.white,
-                            icon: const Icon(Icons.fit_screen, size: 19),
-                            onPressed: widget.onResetFit,
-                          ),
-                        // Close whiteboard mode
-                        IconButton(
-                          visualDensity: VisualDensity.compact,
-                          padding: EdgeInsets.zero,
-                          constraints:
-                              const BoxConstraints(minWidth: 32, minHeight: 32),
-                          tooltip: '退出批注',
-                          color: Colors.white70,
-                          icon: const Icon(Icons.close, size: 19),
-                          onPressed: widget.onClose,
-                        ),
-                      ],
+                      ),
                     ),
                   ),
                 ),
-              ),
+                // Expandable Pen Width sub-panel
+                if (_openPanel == 'pen')
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Material(
+                      color: const Color(0xE81F2937),
+                      elevation: 6,
+                      borderRadius: BorderRadius.circular(16),
+                      clipBehavior: Clip.antiAlias,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 6),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Text('笔粗细',
+                                style: TextStyle(
+                                    color: Colors.white70, fontSize: 11)),
+                            const SizedBox(width: 6),
+                            for (final w in _penPresets)
+                              GestureDetector(
+                                onTap: () => setState(() => c.penWidth = w),
+                                child: Container(
+                                  margin:
+                                      const EdgeInsets.symmetric(horizontal: 3),
+                                  width: 24,
+                                  height: 24,
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    color: (c.penWidth - w).abs() < 0.6
+                                        ? Colors.white24
+                                        : Colors.transparent,
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: Container(
+                                    width: (w * 1.1).clamp(4.0, 14.0),
+                                    height: (w * 1.1).clamp(4.0, 14.0),
+                                    decoration: BoxDecoration(
+                                      color: c.color == const Color(0xFF111827)
+                                          ? Colors.white
+                                          : c.color,
+                                      shape: BoxShape.circle,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            SizedBox(
+                              width: 110,
+                              height: 24,
+                              child: SliderTheme(
+                                data: SliderTheme.of(context).copyWith(
+                                  trackHeight: 2.5,
+                                  thumbShape: const RoundSliderThumbShape(
+                                      enabledThumbRadius: 6),
+                                  overlayShape: const RoundSliderOverlayShape(
+                                      overlayRadius: 10),
+                                ),
+                                child: Slider(
+                                  value: c.penWidth.clamp(1.5, 20.0),
+                                  min: 1.5,
+                                  max: 20.0,
+                                  onChanged: (v) =>
+                                      setState(() => c.penWidth = v),
+                                ),
+                              ),
+                            ),
+                            Text('${c.penWidth.round()}',
+                                style: const TextStyle(
+                                    color: Colors.white, fontSize: 11)),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                // Expandable Eraser Mode + Width sub-panel
+                if (_openPanel == 'eraser')
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Material(
+                      color: const Color(0xE81F2937),
+                      elevation: 6,
+                      borderRadius: BorderRadius.circular(16),
+                      clipBehavior: Clip.antiAlias,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 6),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            ChoiceChip(
+                              label: const Text('局部橡皮',
+                                  style: TextStyle(fontSize: 11)),
+                              selected:
+                                  c.eraserMode == OhosEraserMode.partial,
+                              visualDensity: VisualDensity.compact,
+                              materialTapTargetSize:
+                                  MaterialTapTargetSize.shrinkWrap,
+                              onSelected: (_) => setState(() {
+                                c.eraserActive = true;
+                                c.eraserMode = OhosEraserMode.partial;
+                              }),
+                            ),
+                            const SizedBox(width: 6),
+                            ChoiceChip(
+                              label: const Text('整笔橡皮',
+                                  style: TextStyle(fontSize: 11)),
+                              selected: c.eraserMode == OhosEraserMode.stroke,
+                              visualDensity: VisualDensity.compact,
+                              materialTapTargetSize:
+                                  MaterialTapTargetSize.shrinkWrap,
+                              onSelected: (_) => setState(() {
+                                c.eraserActive = true;
+                                c.eraserMode = OhosEraserMode.stroke;
+                              }),
+                            ),
+                            const SizedBox(width: 8),
+                            for (final w in _eraserPresets)
+                              GestureDetector(
+                                onTap: () =>
+                                    setState(() => c.eraserWidth = w),
+                                child: Container(
+                                  margin:
+                                      const EdgeInsets.symmetric(horizontal: 2),
+                                  width: 24,
+                                  height: 24,
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    color: (c.eraserWidth - w).abs() < 2.0
+                                        ? Colors.white24
+                                        : Colors.transparent,
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: Container(
+                                    width: (w * 0.25).clamp(5.0, 15.0),
+                                    height: (w * 0.25).clamp(5.0, 15.0),
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                          color: Colors.white, width: 1.3),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            SizedBox(
+                              width: 100,
+                              height: 24,
+                              child: SliderTheme(
+                                data: SliderTheme.of(context).copyWith(
+                                  trackHeight: 2.5,
+                                  thumbShape: const RoundSliderThumbShape(
+                                      enabledThumbRadius: 6),
+                                  overlayShape: const RoundSliderOverlayShape(
+                                      overlayRadius: 10),
+                                ),
+                                child: Slider(
+                                  value: c.eraserWidth.clamp(8.0, 72.0),
+                                  min: 8.0,
+                                  max: 72.0,
+                                  onChanged: (v) =>
+                                      setState(() => c.eraserWidth = v),
+                                ),
+                              ),
+                            ),
+                            Text('${c.eraserWidth.round()}',
+                                style: const TextStyle(
+                                    color: Colors.white, fontSize: 11)),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
             ),
           ),
-        ),
       ],
     );
   }
@@ -419,8 +726,32 @@ class _OhosInkPainter extends CustomPainter {
   _OhosInkPainter({required this.controller})
       : super(repaint: controller.revision);
 
+  Path _buildSmoothPath(List<Offset> pts) {
+    final path = Path();
+    if (pts.isEmpty) return path;
+    path.moveTo(pts[0].dx, pts[0].dy);
+    if (pts.length == 2) {
+      path.lineTo(pts[1].dx, pts[1].dy);
+      return path;
+    }
+    for (int i = 1; i < pts.length - 1; i++) {
+      final p0 = pts[i];
+      final p1 = pts[i + 1];
+      final mid = Offset((p0.dx + p1.dx) * 0.5, (p0.dy + p1.dy) * 0.5);
+      path.quadraticBezierTo(p0.dx, p0.dy, mid.dx, mid.dy);
+    }
+    path.lineTo(pts.last.dx, pts.last.dy);
+    return path;
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
+    if (controller.strokes.isEmpty) return;
+
+    // saveLayer isolates BlendMode.clear so partial eraser only clears ink
+    // back to transparent without punching a hole into the remote video below.
+    canvas.saveLayer(Offset.zero & size, Paint());
+
     final paint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round
@@ -430,36 +761,23 @@ class _OhosInkPainter extends CustomPainter {
     for (final stroke in controller.strokes) {
       final pts = stroke.points;
       if (pts.isEmpty) continue;
-      paint.color = stroke.color;
+      paint.blendMode =
+          stroke.isEraser ? BlendMode.clear : BlendMode.srcOver;
+      paint.color = stroke.isEraser ? const Color(0xFFFFFFFF) : stroke.color;
+      paint.strokeWidth = stroke.width;
 
       if (pts.length == 1) {
         paint.style = PaintingStyle.fill;
-        final w = stroke.baseWidth *
-            (stroke.pressures.isNotEmpty ? stroke.pressures[0] : 1.0);
-        canvas.drawCircle(pts[0], w * 0.5, paint);
+        canvas.drawCircle(pts[0], stroke.width * 0.5, paint);
         paint.style = PaintingStyle.stroke;
         continue;
       }
 
-      // Draw smooth segments with subtle pressure-driven width modulation
-      for (int i = 0; i < pts.length - 1; i++) {
-        final p0 = pts[i];
-        final p1 = pts[i + 1];
-        final pr = i < stroke.pressures.length ? stroke.pressures[i] : 1.0;
-        paint.strokeWidth = stroke.baseWidth * pr;
-        if (i > 0 && i < pts.length - 1) {
-          final prev = pts[i - 1];
-          final m0 = Offset((prev.dx + p0.dx) * 0.5, (prev.dy + p0.dy) * 0.5);
-          final m1 = Offset((p0.dx + p1.dx) * 0.5, (p0.dy + p1.dy) * 0.5);
-          final path = Path()
-            ..moveTo(m0.dx, m0.dy)
-            ..quadraticBezierTo(p0.dx, p0.dy, m1.dx, m1.dy);
-          canvas.drawPath(path, paint);
-        } else {
-          canvas.drawLine(p0, p1, paint);
-        }
-      }
+      final path = _buildSmoothPath(pts);
+      canvas.drawPath(path, paint);
     }
+
+    canvas.restore();
   }
 
   @override
