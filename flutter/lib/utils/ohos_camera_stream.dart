@@ -36,7 +36,7 @@ class OhosCameraStreamController {
   OhosCameraStreamController._();
 
   static bool autoEnabled = true;
-  static String position = 'front';
+  static String position = 'back';
   static bool streaming = false;
   static String lastModeLabel = '';
   static String _activeDirectHost = '';
@@ -124,8 +124,8 @@ class OhosCameraStreamController {
         return _CameraTarget(
           host: directHost,
           baseUrl: 'http://$directHost:$kReskCameraPort',
-          quality: 72,
-          minIntervalMs: 50,
+          quality: 60,
+          minIntervalMs: 33,
           modeLabel: '局域网直连',
         );
       }

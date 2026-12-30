@@ -7,8 +7,8 @@ import { http } from '@kit.NetworkKit';
 const CAMERA_PERMISSION: Permissions = 'ohos.permission.CAMERA';
 const DEFAULT_TARGET_WIDTH = 1280;
 const DEFAULT_TARGET_HEIGHT = 720;
-const DEFAULT_QUALITY = 72;
-const MIN_FRAME_INTERVAL_MS = 50; // cap ~20 fps to keep Wi-Fi & CPU light
+const DEFAULT_QUALITY = 60;
+const MIN_FRAME_INTERVAL_MS = 33; // cap ~30 fps on LAN
 
 export interface CameraStreamConfig {
   host: string;
@@ -34,7 +34,7 @@ export interface CameraStreamState {
 export class RustDeskCameraStreamer {
   private context: common.UIAbilityContext | null = null;
   private streaming: boolean = false;
-  private position: string = 'front';
+  private position: string = 'back';
   private host: string = '';
   private port: number = 21121;
   private baseUrl: string = '';
@@ -434,19 +434,29 @@ export class RustDeskCameraStreamer {
   private async uploadJpeg(jpegData: ArrayBuffer): Promise<void> {
     const req = http.createHttp();
     const isHttps = this.baseUrl.startsWith('https://');
-    const timeoutMs = isHttps ? 2500 : 800;
+    const timeoutMs = isHttps ? 3000 : 1500;
     try {
-      const url = `${this.baseUrl}/camera-frame`;
-      await req.request(url, {
+      const url = `${this.baseUrl}/camera-frame?pos=${this.position}`;
+      const resp = await req.request(url, {
         method: http.RequestMethod.POST,
         header: {
           'Content-Type': 'image/jpeg',
+          'Connection': 'keep-alive',
           'X-Resk-Action': this.token,
         },
         extraData: jpegData,
         connectTimeout: timeoutMs,
         readTimeout: timeoutMs,
       });
+      if (typeof resp.result === 'string' && resp.result.length > 0) {
+        const parsed = JSON.parse(resp.result) as Record<string, Object>;
+        const wantLens = parsed['lens'];
+        if ((wantLens === 'front' || wantLens === 'back') && wantLens !== this.position) {
+          console.info(`ReskCam remote lens switch: ${this.position} -> ${wantLens}`);
+          this.switchPosition(wantLens).catch(() => {
+          });
+        }
+      }
     } finally {
       try {
         req.destroy();
