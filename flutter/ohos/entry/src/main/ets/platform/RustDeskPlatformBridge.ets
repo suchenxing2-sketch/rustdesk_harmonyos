@@ -7,6 +7,7 @@ import { display, window } from '@kit.ArkUI';
 import { inputDevice, pointer } from '@kit.InputKit';
 import { image } from '@kit.ImageKit';
 import { fileIo, fileUri, picker } from '@kit.CoreFileKit';
+import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import {
   AbilityAware,
   AbilityPluginBinding,
@@ -147,6 +148,191 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
 
   getUniqueClassName(): string {
     return 'RustDeskPlatformBridge';
+  }
+
+  private sanitizeTransferName(rawName: string): string {
+    let base = rawName.replace(/[\\/:*?"'`<>|{}\[\]]/g, '_').trim();
+    const parts = base.split('/');
+    base = parts[parts.length - 1] ?? base;
+    if (base.length === 0) {
+      base = `resk_${Date.now()}`;
+    }
+    return base;
+  }
+
+  private uniqueFilePath(dir: string, filename: string): string {
+    const clean = this.sanitizeTransferName(filename);
+    const first = `${dir}/${clean}`;
+    try {
+      if (!fileIo.accessSync(first)) {
+        return first;
+      }
+    } catch (_) {
+      return first;
+    }
+    const dot = clean.lastIndexOf('.');
+    const stem = dot > 0 ? clean.substring(0, dot) : clean;
+    const ext = dot > 0 ? clean.substring(dot) : '';
+    let idx = 1;
+    while (idx < 10000) {
+      const candidate = `${dir}/${stem} (${idx})${ext}`;
+      try {
+        if (!fileIo.accessSync(candidate)) {
+          return candidate;
+        }
+      } catch (_) {
+        return candidate;
+      }
+      idx++;
+    }
+    return `${dir}/${stem}_${Date.now()}${ext}`;
+  }
+
+  private copyUriToCache(uri: string, index: number): Map<string, Object> {
+    const context = this.abilityContext ?? this.context;
+    if (context === null) {
+      throw new Error('HarmonyOS context is unavailable');
+    }
+    const uploadDir = `${context.cacheDir}/resk_upload`;
+    try {
+      if (!fileIo.accessSync(uploadDir)) {
+        fileIo.mkdirSync(uploadDir);
+      }
+    } catch (_) {
+      fileIo.mkdirSync(uploadDir);
+    }
+    let decodedName = `file_${Date.now()}_${index}`;
+    try {
+      const fUri = new fileUri.FileUri(uri);
+      if (fUri.name && fUri.name.trim().length > 0) {
+        decodedName = decodeURIComponent(fUri.name);
+      }
+    } catch (_) {
+      const lastSlash = uri.lastIndexOf('/');
+      if (lastSlash >= 0 && lastSlash < uri.length - 1) {
+        try {
+          decodedName = decodeURIComponent(uri.substring(lastSlash + 1));
+        } catch (__) {
+          decodedName = uri.substring(lastSlash + 1);
+        }
+      }
+    }
+    const safeName = this.sanitizeTransferName(decodedName);
+    const destPath = this.uniqueFilePath(uploadDir, safeName);
+    const srcFile = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
+    const dstFile = fileIo.openSync(destPath, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
+    try {
+      fileIo.copyFileSync(srcFile.fd, dstFile.fd);
+    } finally {
+      fileIo.closeSync(srcFile);
+      fileIo.closeSync(dstFile);
+    }
+    const stat = fileIo.statSync(destPath);
+    const entry = new Map<string, Object>();
+    entry.set('path', destPath);
+    entry.set('name', safeName);
+    entry.set('size', stat.size);
+    return entry;
+  }
+
+  private async pickGalleryMedia(): Promise<Array<Map<string, Object>>> {
+    const options = new photoAccessHelper.PhotoSelectOptions();
+    options.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
+    options.maxSelectNumber = 20;
+    const pickerResult = await new photoAccessHelper.PhotoViewPicker().select(options);
+    const out: Array<Map<string, Object>> = [];
+    for (let i = 0; i < pickerResult.photoUris.length; i++) {
+      out.push(this.copyUriToCache(pickerResult.photoUris[i], i));
+    }
+    return out;
+  }
+
+  private async pickDocuments(): Promise<Array<Map<string, Object>>> {
+    const context = this.abilityContext;
+    if (context === null) {
+      throw new Error('HarmonyOS UIAbility context is unavailable');
+    }
+    const options = new picker.DocumentSelectOptions();
+    options.maxSelectNumber = 20;
+    const uris = await new picker.DocumentViewPicker(context).select(options);
+    const out: Array<Map<string, Object>> = [];
+    for (let i = 0; i < uris.length; i++) {
+      out.push(this.copyUriToCache(uris[i], i));
+    }
+    return out;
+  }
+
+  private async saveToReskDownloadDir(tempPath: string, filename: string): Promise<Map<string, Object>> {
+    const baseDir = await this.getDownloadDirectory();
+    const reskDir = `${baseDir}/Resk直传`;
+    try {
+      if (!fileIo.accessSync(reskDir)) {
+        fileIo.mkdirSync(reskDir);
+      }
+    } catch (_) {
+      fileIo.mkdirSync(reskDir);
+    }
+    const destPath = this.uniqueFilePath(reskDir, filename);
+    const srcFile = fileIo.openSync(tempPath, fileIo.OpenMode.READ_ONLY);
+    const dstFile = fileIo.openSync(destPath, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
+    try {
+      fileIo.copyFileSync(srcFile.fd, dstFile.fd);
+    } finally {
+      fileIo.closeSync(srcFile);
+      fileIo.closeSync(dstFile);
+    }
+    try {
+      fileIo.unlinkSync(tempPath);
+    } catch (_) {
+    }
+    const finalName = destPath.substring(destPath.lastIndexOf('/') + 1);
+    const res = new Map<string, Object>();
+    res.set('ok', true);
+    res.set('path', destPath);
+    res.set('name', finalName);
+    return res;
+  }
+
+  private async saveImageToGallery(tempPath: string, filename: string): Promise<Map<string, Object>> {
+    const context = this.abilityContext;
+    if (context === null) {
+      throw new Error('HarmonyOS UIAbility context is unavailable');
+    }
+    const clean = this.sanitizeTransferName(filename);
+    const dot = clean.lastIndexOf('.');
+    const rawStem = dot > 0 ? clean.substring(0, dot) : clean;
+    const ext = (dot > 0 ? clean.substring(dot + 1) : 'jpg').toLowerCase();
+    const title = rawStem.length > 0 ? rawStem.substring(0, 120) : `resk_${Date.now()}`;
+    const srcUri = fileUri.getUriFromPath(tempPath);
+    const phHelper = photoAccessHelper.getPhotoAccessHelper(context);
+    const config: photoAccessHelper.PhotoCreationConfig = {
+      title: title,
+      fileNameExtension: ext,
+      photoType: photoAccessHelper.PhotoType.IMAGE,
+      subtype: photoAccessHelper.PhotoSubtype.DEFAULT,
+    };
+    const desUris = await phHelper.showAssetsCreationDialog([srcUri], [config]);
+    const res = new Map<string, Object>();
+    if (desUris.length === 0) {
+      res.set('ok', false);
+      res.set('cancelled', true);
+      return res;
+    }
+    const srcFile = fileIo.openSync(tempPath, fileIo.OpenMode.READ_ONLY);
+    const dstFile = fileIo.openSync(desUris[0], fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
+    try {
+      fileIo.copyFileSync(srcFile.fd, dstFile.fd);
+    } finally {
+      fileIo.closeSync(srcFile);
+      fileIo.closeSync(dstFile);
+    }
+    try {
+      fileIo.unlinkSync(tempPath);
+    } catch (_) {
+    }
+    res.set('ok', true);
+    res.set('name', clean);
+    return res;
   }
 
   private async getDownloadDirectory(): Promise<string> {
@@ -514,6 +700,32 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
         case 'getCameraStreamState':
           result.success(this.cameraStreamer.getState());
           return;
+        case 'pickGalleryMedia':
+          this.pickGalleryMedia()
+            .then((items: Array<Map<string, Object>>) => result.success(items))
+            .catch((error: Error) => result.error('OHOS_PICK_MEDIA_ERROR', this.errorMessage(error), null));
+          return;
+        case 'pickDocuments':
+          this.pickDocuments()
+            .then((items: Array<Map<string, Object>>) => result.success(items))
+            .catch((error: Error) => result.error('OHOS_PICK_DOC_ERROR', this.errorMessage(error), null));
+          return;
+        case 'saveToDownloadDir': {
+          const tempPath = (call.argument('tempPath') as string | null) ?? '';
+          const filename = (call.argument('filename') as string | null) ?? 'file';
+          this.saveToReskDownloadDir(tempPath, filename)
+            .then((res: Map<string, Object>) => result.success(res))
+            .catch((error: Error) => result.error('OHOS_SAVE_DOC_ERROR', this.errorMessage(error), null));
+          return;
+        }
+        case 'saveImageToGallery': {
+          const tempPath = (call.argument('tempPath') as string | null) ?? '';
+          const filename = (call.argument('filename') as string | null) ?? 'image.jpg';
+          this.saveImageToGallery(tempPath, filename)
+            .then((res: Map<string, Object>) => result.success(res))
+            .catch((error: Error) => result.error('OHOS_SAVE_IMG_ERROR', this.errorMessage(error), null));
+          return;
+        }
         case 'startContinuousTask':
           this.startContinuousTask(result);
           return;

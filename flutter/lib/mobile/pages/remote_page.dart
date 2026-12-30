@@ -28,6 +28,7 @@ import '../../utils/image.dart';
 import '../../utils/ohos_ime.dart';
 import '../../utils/ohos_pc_power.dart';
 import '../../utils/ohos_camera_stream.dart';
+import '../../utils/ohos_direct_transfer.dart';
 import '../../utils/ohos_session_window.dart';
 import '../widgets/dialog.dart';
 import '../widgets/custom_scale_widget.dart';
@@ -208,6 +209,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     gFFI.imageModel.addCallbackOnFirstImage((String peerId) {
       if (isOhos) {
         unawaited(OhosCameraStreamController.startAutoIfDirect());
+        OhosDirectTransfer.startPolling();
       }
       gFFI.recordingModel
           .updateStatus(bind.sessionGetIsRecording(sessionId: gFFI.sessionId));
@@ -278,6 +280,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       unawaited(platformFFI.clearCustomCursor());
       unawaited(platformFFI.setPointerVisible(true));
       unawaited(OhosCameraStreamController.stop());
+      OhosDirectTransfer.stopPolling();
       _ohosPointerHidden = false;
     } else {
       unawaited(bind.sessionClose(sessionId: sessionId));
@@ -1366,6 +1369,17 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
+              // Open direct file/image transfer dialog (Pad/Phone <-> PC).
+              if (isOhos)
+                IconButton(
+                  color: Colors.white,
+                  tooltip: '直传文件/图片',
+                  icon: Icon(Icons.upload_file),
+                  onPressed: () {
+                    setState(() => _showBar = false);
+                    unawaited(showOhosDirectTransferDialog(context));
+                  },
+                ),
               // Pop the floating action button out to a safe center-lower spot
               // so it can be dragged freely when tucked in a corner edge zone.
               if (isOhos)
