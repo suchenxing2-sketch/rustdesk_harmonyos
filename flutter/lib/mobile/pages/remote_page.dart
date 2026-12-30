@@ -131,6 +131,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   final ValueNotifier<int> _overlayRevision = ValueNotifier<int>(0);
   // Bottom-right offset (right, bottom) for the draggable OHOS action button.
   final ValueNotifier<Offset?> _ohosActionBtnOffset = ValueNotifier<Offset?>(null);
+  Offset? _ohosActionBtnDownGlobal;
+  bool _ohosActionBtnMoved = false;
 
   @override
   void setState(VoidCallback fn) {
@@ -795,14 +797,15 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Widget _buildOhosDraggableActionButton(bool keyboardIsVisible) {
     final double size = keyboardIsVisible ? 39.0 : 28.0; // 70% of 56 / 40
     const double iconSize = 17.0; // ~70% of 24
-    final double defaultBottom = keyboardIsVisible ? 51.0 : 20.0;
+    final double defaultBottom = keyboardIsVisible ? 51.0 : 16.0;
     const double defaultRight = 16.0;
-    // Keep clear of HarmonyOS system edge-back / bottom home-bar gesture zones
-    // so the button never gets trapped where the OS swallows drag events.
-    const double edgeMarginLeft = 36.0;
-    const double edgeMarginRight = 16.0;
-    const double edgeMarginBottom = 20.0;
-    const double edgeMarginTop = 20.0;
+    // Allow dragging all the way to the bottom edge (2px), while keeping a
+    // slim 24px clearance from the left bezel so HarmonyOS edge-back doesn't
+    // trap the button in the bottom-left corner.
+    const double edgeMarginLeft = 24.0;
+    const double edgeMarginRight = 4.0;
+    const double edgeMarginBottom = 2.0;
+    const double edgeMarginTop = 4.0;
 
     return Positioned.fill(
       child: LayoutBuilder(builder: (context, constraints) {
@@ -825,18 +828,43 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 Positioned(
                   right: currentRight,
                   bottom: currentBottom,
-                  child: GestureDetector(
+                  child: Listener(
                     behavior: HitTestBehavior.opaque,
-                    onTap: () => _onActionButtonPressed(keyboardIsVisible),
-                    onPanUpdate: (details) {
+                    onPointerDown: (e) {
+                      _ohosActionBtnDownGlobal = e.position;
+                      _ohosActionBtnMoved = false;
+                    },
+                    onPointerMove: (e) {
+                      final down = _ohosActionBtnDownGlobal;
+                      if (down == null) return;
+                      if (!_ohosActionBtnMoved &&
+                          (e.position - down).distance < 4.0) {
+                        return;
+                      }
+                      _ohosActionBtnMoved = true;
                       final base = _ohosActionBtnOffset.value ??
                           Offset(defaultRight, defaultBottom);
-                      final nextRight = (base.dx - details.delta.dx)
+                      final nextRight = (base.dx - e.delta.dx)
                           .clamp(edgeMarginRight, maxRight);
-                      final nextBottom = (base.dy - details.delta.dy)
+                      final nextBottom = (base.dy - e.delta.dy)
                           .clamp(edgeMarginBottom, maxBottom);
                       _ohosActionBtnOffset.value =
                           Offset(nextRight, nextBottom);
+                    },
+                    onPointerUp: (e) {
+                      final down = _ohosActionBtnDownGlobal;
+                      final moved = _ohosActionBtnMoved;
+                      _ohosActionBtnDownGlobal = null;
+                      _ohosActionBtnMoved = false;
+                      if (down != null &&
+                          !moved &&
+                          (e.position - down).distance < 8.0) {
+                        _onActionButtonPressed(keyboardIsVisible);
+                      }
+                    },
+                    onPointerCancel: (_) {
+                      _ohosActionBtnDownGlobal = null;
+                      _ohosActionBtnMoved = false;
                     },
                     child: Material(
                       type: MaterialType.circle,
