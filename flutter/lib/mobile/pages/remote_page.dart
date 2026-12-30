@@ -26,6 +26,7 @@ import '../../models/platform_model.dart';
 import '../../models/shortcut_model.dart';
 import '../../utils/image.dart';
 import '../../utils/ohos_ime.dart';
+import '../../utils/ohos_pc_power.dart';
 import '../../utils/ohos_session_window.dart';
 import '../widgets/dialog.dart';
 import '../widgets/custom_scale_widget.dart';
@@ -1396,6 +1397,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     final y = size.height;
     final mobileActionMenus = _getMobileActionMenus();
     final menus = toolbarControls(context, id, gFFI);
+    if (isOhos) {
+      menus.add(TTextMenu(
+        child: const Text('重启电脑', style: TextStyle(color: Colors.orange)),
+        trailingIcon: const Icon(Icons.restart_alt, color: Colors.orange, size: 20),
+        onPressed: () => unawaited(confirmAndRebootOhosPc(context)),
+      ));
+    }
 
     final List<PopupMenuEntry<int>> more = [
       ...mobileActionMenus

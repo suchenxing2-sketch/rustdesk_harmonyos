@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:bot_toast/bot_toast.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -13,6 +15,7 @@ import '../../common.dart';
 import '../../common/formatter/id_formatter.dart';
 import '../../models/peer_model.dart';
 import '../../models/platform_model.dart';
+import '../../utils/ohos_pc_power.dart';
 import '../../desktop/widgets/material_mod_popup_menu.dart' as mod_menu;
 import '../../desktop/widgets/popup_menu.dart';
 import 'dart:math' as math;
@@ -558,16 +561,43 @@ abstract class BasePeerCard extends StatelessWidget {
   }
 
   Future<List<mod_menu.PopupMenuEntry<String>>> _buildPopupMenuEntry(
-          BuildContext context) async =>
-      (await _buildMenuItems(context))
-          .map((e) => e.build(
-              context,
-              const MenuConfig(
-                  commonColor: CustomPopupMenuTheme.commonColor,
-                  height: CustomPopupMenuTheme.height,
-                  dividerHeight: CustomPopupMenuTheme.dividerHeight)))
-          .expand((i) => i)
-          .toList();
+          BuildContext context) async {
+    final items = await _buildMenuItems(context);
+    if (isOhos) {
+      items.add(MenuEntryDivider());
+      items.add(MenuEntryButton<String>(
+        childBuilder: (TextStyle? style) => Row(
+          children: [
+            Text(
+              '重启电脑',
+              style: style?.copyWith(color: Colors.orange),
+            ),
+            Expanded(
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: Transform.scale(
+                  scale: 0.8,
+                  child: const Icon(Icons.restart_alt, color: Colors.orange),
+                ),
+              ).marginOnly(right: 4),
+            ),
+          ],
+        ),
+        proc: () => unawaited(confirmAndRebootOhosPc(context)),
+        padding: menuPadding,
+        dismissOnClicked: true,
+      ));
+    }
+    return items
+        .map((e) => e.build(
+            context,
+            const MenuConfig(
+                commonColor: CustomPopupMenuTheme.commonColor,
+                height: CustomPopupMenuTheme.height,
+                dividerHeight: CustomPopupMenuTheme.dividerHeight)))
+        .expand((i) => i)
+        .toList();
+  }
 
   @protected
   Future<List<MenuEntryBase<String>>> _buildMenuItems(BuildContext context);
