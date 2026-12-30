@@ -56,8 +56,9 @@ export class RustDeskCameraStreamer {
 
   private cameraInput: camera.CameraInput | null = null;
   private previewOutput: camera.PreviewOutput | null = null;
+  private videoOutput: camera.VideoOutput | null = null;
   private photoOutput: camera.PhotoOutput | null = null;
-  private session: camera.PhotoSession | null = null;
+  private session: camera.PhotoSession | camera.VideoSession | null = null;
   private imageReceiver: image.ImageReceiver | null = null;
   private isProcessing: boolean = false;
   private lastFrameSentMs: number = 0;
@@ -177,10 +178,37 @@ export class RustDeskCameraStreamer {
     return best;
   }
 
+  private pickVideoProfile(
+    profiles: Array<camera.VideoProfile>,
+    targetW: number,
+    targetH: number,
+  ): camera.VideoProfile | null {
+    if (profiles.length === 0) {
+      return null;
+    }
+    let best: camera.VideoProfile | null = null;
+    let bestScore = Number.MAX_SAFE_INTEGER;
+    for (const p of profiles) {
+      const w = p.size.width;
+      const h = p.size.height;
+      const longSide = Math.max(w, h);
+      const shortSide = Math.min(w, h);
+      const formatPenalty = p.format === camera.CameraFormat.CAMERA_FORMAT_YUV_420_SP ? 0 : 10000;
+      const sizePenalty = Math.abs(longSide - targetW) + Math.abs(shortSide - targetH);
+      const oversizePenalty = longSide > targetW + 320 ? 5000 : 0;
+      const score = formatPenalty + sizePenalty + oversizePenalty;
+      if (score < bestScore) {
+        bestScore = score;
+        best = p;
+      }
+    }
+    return best;
+  }
+
   private attachPhotoOutput(
     cameraManager: camera.CameraManager,
     capability: camera.CameraOutputCapability,
-    session: camera.PhotoSession,
+    session: camera.PhotoSession | camera.VideoSession,
     myGen: number,
   ): void {
     try {
@@ -380,14 +408,19 @@ export class RustDeskCameraStreamer {
       const mode = camera.SceneMode.NORMAL_PHOTO;
       const capability = cameraManager.getSupportedOutputCapability(device, mode);
 
-      // Primary path: Hardware H.264 AVCodec (Surface mode) -> TCP port 21122 (zero JS main-thread load).
+      // Primary path: Hardware H.264 AVCodec (Surface mode) via NORMAL_VIDEO VideoOutput -> TCP port 21122.
       if (this.host.length > 0) {
-        const h264Profile = this.pickPreviewProfile(
-          capability.previewProfiles,
-          H264_TARGET_WIDTH,
-          H264_TARGET_HEIGHT,
-        );
-        if (h264Profile !== null) {
+        const videoMode = camera.SceneMode.NORMAL_VIDEO;
+        let videoCapability: camera.CameraOutputCapability | null = null;
+        try {
+          videoCapability = cameraManager.getSupportedOutputCapability(device, videoMode);
+        } catch (capErr) {
+          console.warn(`ReskCam NORMAL_VIDEO capability unavailable: ${(capErr as BusinessError).message ?? capErr}`);
+        }
+        const h264Profile = videoCapability !== null
+          ? this.pickVideoProfile(videoCapability.videoProfiles, H264_TARGET_WIDTH, H264_TARGET_HEIGHT)
+          : null;
+        if (h264Profile !== null && videoCapability !== null) {
           const w = h264Profile.size.width;
           const h = h264Profile.size.height;
           const surfaceId = startCameraH264(
@@ -408,26 +441,29 @@ export class RustDeskCameraStreamer {
             this.cameraInput = cameraInput;
             await cameraInput.open();
 
-            const previewOutput = cameraManager.createPreviewOutput(h264Profile, surfaceId);
-            this.previewOutput = previewOutput;
+            const videoOutput = cameraManager.createVideoOutput(h264Profile, surfaceId);
+            this.videoOutput = videoOutput;
 
-            const session = cameraManager.createSession(mode) as camera.PhotoSession;
-            this.session = session;
-            session.beginConfig();
-            session.addInput(cameraInput);
-            session.addOutput(previewOutput);
-            this.attachPhotoOutput(cameraManager, capability, session, myGen);
-            await session.commitConfig();
-            await session.start();
+            const videoSession = cameraManager.createSession(videoMode) as camera.VideoSession;
+            this.session = videoSession;
+            videoSession.beginConfig();
+            videoSession.addInput(cameraInput);
+            videoSession.addOutput(videoOutput);
+            this.attachPhotoOutput(cameraManager, videoCapability, videoSession, myGen);
+            await videoSession.commitConfig();
+            await videoSession.start();
+            await videoOutput.start();
 
             this.streaming = true;
             this.startControlPoller(myGen);
-            console.info(
-              `ReskCam H264 started: pos=${this.position} ${this.width}x${this.height}@${H264_TARGET_FPS} -> ${this.host}:${H264_TCP_PORT}`,
+            console.warn(
+              `ReskCam H264 VideoOutput started: pos=${this.position} ${this.width}x${this.height}@${H264_TARGET_FPS} fmt=${h264Profile.format} -> ${this.host}:${H264_TCP_PORT}`,
             );
             return true;
           }
           console.warn('ReskCam H264 start returned empty surfaceId, falling back to MJPEG');
+        } else {
+          console.warn('ReskCam: no NORMAL_VIDEO profile available, falling back to MJPEG');
         }
       }
 
@@ -539,6 +575,19 @@ export class RustDeskCameraStreamer {
       }
       try {
         await photoOutput.release();
+      } catch (_) {
+      }
+    }
+
+    const videoOutput = this.videoOutput;
+    this.videoOutput = null;
+    if (videoOutput !== null) {
+      try {
+        await videoOutput.stop();
+      } catch (_) {
+      }
+      try {
+        await videoOutput.release();
       } catch (_) {
       }
     }

@@ -118,13 +118,13 @@ class OhosCameraStreamController {
   static Future<bool> _probeDirect(String host) async {
     if (host.isEmpty) return false;
     final client = HttpClient()
-      ..connectionTimeout = const Duration(milliseconds: 1500);
+      ..connectionTimeout = const Duration(milliseconds: 2500);
     try {
       final uri = Uri.http('$host:$kReskCameraPort', '/camera-status');
       final req = await client
           .getUrl(uri)
-          .timeout(const Duration(milliseconds: 1500));
-      final resp = await req.close().timeout(const Duration(milliseconds: 1500));
+          .timeout(const Duration(milliseconds: 2500));
+      final resp = await req.close().timeout(const Duration(milliseconds: 2500));
       await resp.drain<void>().timeout(const Duration(milliseconds: 500));
       return resp.statusCode == 200;
     } catch (_) {
@@ -254,8 +254,8 @@ class OhosCameraStreamController {
           final switched = await _startWithTarget(_CameraTarget(
             host: _activeDirectHost,
             baseUrl: 'http://$_activeDirectHost:$kReskCameraPort',
-            quality: 72,
-            minIntervalMs: 50,
+            quality: 52,
+            minIntervalMs: 125,
             modeLabel: '局域网直连',
           ));
           if (switched) {
@@ -281,8 +281,8 @@ class OhosCameraStreamController {
               final switched = await _startWithTarget(_CameraTarget(
                 host: '',
                 baseUrl: cloudUrl,
-                quality: 60,
-                minIntervalMs: 100,
+                quality: 48,
+                minIntervalMs: 200,
                 modeLabel: '云端隧道(备用)',
               ));
               if (switched) {

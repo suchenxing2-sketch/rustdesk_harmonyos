@@ -164,7 +164,7 @@ void SenderLoop() {
         }
         uint64_t count = ++g_sent_packets;
         if (count == 1 || count == 30) {
-            OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+            OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
                          "Sent H264 packet #%{public}llu (%zu bytes)",
                          static_cast<unsigned long long>(count), pkt.data.size());
         }
@@ -314,6 +314,7 @@ std::string StartH264(const std::string& host,
     OH_AVFormat_SetIntValue(format, OH_MD_KEY_I_FRAME_INTERVAL, 1000);
     OH_AVFormat_SetIntValue(format, OH_MD_KEY_PIXEL_FORMAT, AV_PIXEL_FORMAT_SURFACE_FORMAT);
     OH_AVFormat_SetIntValue(format, OH_MD_KEY_VIDEO_ENCODE_BITRATE_MODE, CBR);
+    OH_AVFormat_SetIntValue(format, OH_MD_KEY_PROFILE, AVC_PROFILE_BASELINE);
 
     OH_AVErrCode cfg_ret = OH_VideoEncoder_Configure(encoder, format);
     OH_AVFormat_Destroy(format);
@@ -370,7 +371,7 @@ std::string StartH264(const std::string& host,
         return "";
     }
 
-    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+    OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
                  "StartH264 ok: %{public}dx%{public}d @%{public}dfps %{public}dbps "
                  "-> %{public}s:%{public}d surfaceId=%{public}llu",
                  width, height, fps, bitrate, host.c_str(), tcp_port,
@@ -384,7 +385,23 @@ void StopH264() {
 }
 
 bool IsH264Connected() {
-    return g_connected.load() && g_running.load();
+    if (!g_connected.load() || !g_running.load()) {
+        return false;
+    }
+    int fd = g_sock.load();
+    if (fd < 0) {
+        return false;
+    }
+    // Detect peer-initiated TCP FIN/RST even when no packets are being sent.
+    char peek = 0;
+    ssize_t r = recv(fd, &peek, 1, MSG_PEEK | MSG_DONTWAIT);
+    if (r == 0 || (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+        OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
+                     "TCP peer closed (recv=%{public}zd errno=%{public}d)", r, errno);
+        g_connected.store(false);
+        return false;
+    }
+    return true;
 }
 
 }  // namespace resk_cam
