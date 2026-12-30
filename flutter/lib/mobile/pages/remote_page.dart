@@ -1022,7 +1022,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     final keyboardIsVisible =
         !miniWindow && keyboardVisibilityController.isVisible && _showEdit;
     final showActionButton =
-        !miniWindow && (!_showBar || keyboardIsVisible || _showGestureHelp);
+        !miniWindow &&
+        !(isOhos && _ohosInkEnabled) &&
+        (!_showBar || keyboardIsVisible || _showGestureHelp);
 
     Widget buildRemoteOverlay() {
       // Built fresh on every overlay rebuild: the Overlay keeps the entry from
@@ -1386,6 +1388,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       _ohosInkEnabled = !_ohosInkEnabled;
                       _showBar = false;
                     });
+                    if (_ohosInkEnabled) {
+                      SystemChrome.setEnabledSystemUIMode(
+                          SystemUiMode.manual, overlays: []);
+                      gFFI.canvasModel.resetToFit();
+                    }
                     _overlayRevision.value++;
                   },
                 ),
