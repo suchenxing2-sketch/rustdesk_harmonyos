@@ -35,7 +35,7 @@ class _CameraTarget {
 class OhosCameraStreamController {
   OhosCameraStreamController._();
 
-  static bool autoEnabled = false;
+  static bool autoEnabled = true; // smart auto-demand: only streams when Pad相机/Meeting is open
   static String position = 'back';
   static bool streaming = false;
   static String lastModeLabel = '';
@@ -43,7 +43,77 @@ class OhosCameraStreamController {
   static bool _usingCloudFallback = false;
   static int _directFailCount = 0;
   static Timer? _healthTimer;
+  static Timer? _demandTimer;
+  static bool _demandChecking = false;
   static bool _switching = false;
+
+  static Future<bool?> _queryWanted(String baseUrl) async {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(milliseconds: 1200);
+    try {
+      final uri = Uri.parse('$baseUrl/camera-status');
+      final req = await client
+          .getUrl(uri)
+          .timeout(const Duration(milliseconds: 1200));
+      final resp = await req.close().timeout(const Duration(milliseconds: 1200));
+      if (resp.statusCode != 200) return null;
+      final text = await resp
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(milliseconds: 800));
+      final data = jsonDecode(text) as Map<String, dynamic>;
+      return data['wanted'] == true;
+    } catch (_) {
+      return null;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  static void _startDemandWatcher() {
+    _demandTimer?.cancel();
+    if (!isOhos || !autoEnabled) return;
+    _demandTimer = Timer.periodic(const Duration(milliseconds: 2500), (_) {
+      unawaited(_tickDemand());
+    });
+    unawaited(_tickDemand());
+  }
+
+  static Future<void> _tickDemand() async {
+    if (!isOhos || !autoEnabled || _demandChecking || _switching) return;
+    _demandChecking = true;
+    try {
+      final directHost = await _readDirectHostFromConfig();
+      String? checkUrl;
+      if (directHost != null && await _probeDirect(directHost)) {
+        checkUrl = 'http://$directHost:$kReskCameraPort';
+      } else {
+        checkUrl = await _fetchCloudCameraUrl();
+      }
+      if (checkUrl == null) return;
+      final wanted = await _queryWanted(checkUrl);
+      if (wanted == null) return;
+      if (wanted && !streaming) {
+        await start();
+      } else if (!wanted && streaming) {
+        await _stopStreamOnly();
+      }
+    } finally {
+      _demandChecking = false;
+    }
+  }
+
+  static Future<void> _stopStreamOnly() async {
+    _healthTimer?.cancel();
+    _healthTimer = null;
+    _usingCloudFallback = false;
+    _directFailCount = 0;
+    streaming = false;
+    try {
+      await _kPlatformChannel.invokeMethod<void>('stopCameraStream');
+    } catch (_) {
+    }
+  }
 
   static Future<bool> _probeDirect(String host) async {
     if (host.isEmpty) return false;
@@ -246,11 +316,12 @@ class OhosCameraStreamController {
     return streaming;
   }
 
-  /// Automatically start streaming when a remote desktop session connects
-  /// (prefers Plan 1 direct LAN, auto-falls back to Plan 2 cloud tunnel).
+  /// Start smart auto-demand watcher when a remote desktop session connects.
+  /// Camera stays completely OFF (0% CPU, 0 lag) until PC opens Pad相机 or Tencent Meeting.
   static Future<bool> startAutoIfDirect() async {
     if (!isOhos || !autoEnabled) return false;
-    return start();
+    _startDemandWatcher();
+    return true;
   }
 
   static Future<bool> start({String? overridePosition}) async {
@@ -276,15 +347,9 @@ class OhosCameraStreamController {
 
   static Future<void> stop() async {
     if (!isOhos) return;
-    _healthTimer?.cancel();
-    _healthTimer = null;
-    _usingCloudFallback = false;
-    _directFailCount = 0;
-    streaming = false;
-    try {
-      await _kPlatformChannel.invokeMethod<void>('stopCameraStream');
-    } catch (_) {
-    }
+    _demandTimer?.cancel();
+    _demandTimer = null;
+    await _stopStreamOnly();
   }
 
   static Future<bool> switchLens() async {
@@ -425,12 +490,17 @@ class _CameraStreamSheetState extends State<_CameraStreamSheet> {
             const SizedBox(height: 12),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
-              title: const Text('远程连接时自动切换摄像头'),
-              subtitle: const Text('断链或退出远程桌面后自动停用并归还'),
+              title: const Text('按需自动开关摄像头（推荐）'),
+              subtitle: const Text('仅在打开 Pad相机 或腾讯会议时推流，平时 0 占用'),
               value: _auto,
               onChanged: (v) {
                 setState(() => _auto = v);
                 OhosCameraStreamController.autoEnabled = v;
+                if (v) {
+                  unawaited(OhosCameraStreamController.startAutoIfDirect());
+                } else {
+                  unawaited(OhosCameraStreamController.stop());
+                }
               },
             ),
             const SizedBox(height: 8),
