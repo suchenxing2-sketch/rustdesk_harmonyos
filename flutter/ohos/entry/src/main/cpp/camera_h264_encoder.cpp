@@ -296,7 +296,7 @@ std::string StartH264(const std::string& host,
         return "";
     }
 
-    OH_AVCodec* encoder = OH_VideoEncoder_CreateByMime(OH_AVCODEC_MIMETYPE_VIDEO_H264);
+    OH_AVCodec* encoder = OH_VideoEncoder_CreateByMime(OH_AVCODEC_MIMETYPE_VIDEO_AVC);
     if (encoder == nullptr) {
         OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_DOMAIN, LOG_TAG,
                      "OH_VideoEncoder_CreateByMime(H264) failed");
