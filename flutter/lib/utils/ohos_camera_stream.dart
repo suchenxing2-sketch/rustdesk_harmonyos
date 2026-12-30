@@ -39,6 +39,30 @@ class OhosCameraStreamController {
   static String position = 'front';
   static bool streaming = false;
   static String lastModeLabel = '';
+  static String _activeDirectHost = '';
+  static bool _usingCloudFallback = false;
+  static int _directFailCount = 0;
+  static Timer? _healthTimer;
+  static bool _switching = false;
+
+  static Future<bool> _probeDirect(String host) async {
+    if (host.isEmpty) return false;
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(milliseconds: 1500);
+    try {
+      final uri = Uri.http('$host:$kReskCameraPort', '/camera-status');
+      final req = await client
+          .getUrl(uri)
+          .timeout(const Duration(milliseconds: 1500));
+      final resp = await req.close().timeout(const Duration(milliseconds: 1500));
+      await resp.drain<void>().timeout(const Duration(milliseconds: 500));
+      return resp.statusCode == 200;
+    } catch (_) {
+      return false;
+    } finally {
+      client.close(force: true);
+    }
+  }
 
   static Future<String?> _fetchCloudCameraUrl() async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
@@ -63,7 +87,7 @@ class OhosCameraStreamController {
     }
   }
 
-  static Future<_CameraTarget?> _resolveTarget() async {
+  static Future<String?> _readDirectHostFromConfig() async {
     try {
       final raw = await bind.mainGetOption(key: 'custom-rendezvous-server');
       var s = raw.trim();
@@ -73,39 +97,157 @@ class OhosCameraStreamController {
         }
       }
       var host = s.split('/').first.trim();
-      if (host.contains('trycloudflare.com')) {
-        final cloudUrl = await _fetchCloudCameraUrl();
-        if (cloudUrl == null) return null;
-        return _CameraTarget(
-          host: '',
-          baseUrl: cloudUrl,
-          quality: 60,
-          minIntervalMs: 100,
-          modeLabel: '云端隧道',
-        );
+      if (host.isEmpty || host.contains('trycloudflare.com')) {
+        return null;
       }
-      if (host.isEmpty) return null;
       if (host.startsWith('[')) {
         final end = host.indexOf(']');
         host = end > 1 ? host.substring(1, end) : '';
       } else if (':'.allMatches(host).length == 1) {
         host = host.split(':').first;
       }
-      if (host.isEmpty) return null;
-      return _CameraTarget(
-        host: host,
-        baseUrl: 'http://$host:$kReskCameraPort',
-        quality: 72,
-        minIntervalMs: 50,
-        modeLabel: '局域网直连',
-      );
+      return host.isEmpty ? null : host;
     } catch (_) {
       return null;
     }
   }
 
+  static Future<_CameraTarget?> _resolveTarget() async {
+    final directHost = await _readDirectHostFromConfig();
+    _activeDirectHost = directHost ?? '';
+
+    if (directHost != null) {
+      final directOk = await _probeDirect(directHost);
+      if (directOk) {
+        _usingCloudFallback = false;
+        _directFailCount = 0;
+        return _CameraTarget(
+          host: directHost,
+          baseUrl: 'http://$directHost:$kReskCameraPort',
+          quality: 72,
+          minIntervalMs: 50,
+          modeLabel: '局域网直连',
+        );
+      }
+      // Plan 1 unreachable: automatically fall back to Plan 2 cloud tunnel.
+      final cloudUrl = await _fetchCloudCameraUrl();
+      if (cloudUrl != null) {
+        _usingCloudFallback = true;
+        _directFailCount = 0;
+        return _CameraTarget(
+          host: '',
+          baseUrl: cloudUrl,
+          quality: 60,
+          minIntervalMs: 100,
+          modeLabel: '云端隧道(备用)',
+        );
+      }
+      return null;
+    }
+
+    // RustDesk itself is in Plan 2 cloud mode.
+    _usingCloudFallback = false;
+    _directFailCount = 0;
+    final cloudUrl = await _fetchCloudCameraUrl();
+    if (cloudUrl == null) return null;
+    return _CameraTarget(
+      host: '',
+      baseUrl: cloudUrl,
+      quality: 60,
+      minIntervalMs: 100,
+      modeLabel: '云端隧道',
+    );
+  }
+
+  static void _startHealthMonitor() {
+    _healthTimer?.cancel();
+    if (_activeDirectHost.isEmpty) return;
+    final interval = _usingCloudFallback
+        ? const Duration(seconds: 15)
+        : const Duration(seconds: 20);
+    _healthTimer = Timer.periodic(interval, (_) {
+      unawaited(_checkDirectHealth());
+    });
+  }
+
+  static Future<void> _checkDirectHealth() async {
+    if (!streaming || _switching || _activeDirectHost.isEmpty) return;
+    final ok = await _probeDirect(_activeDirectHost);
+    if (!streaming || _switching) return;
+
+    if (_usingCloudFallback) {
+      if (ok) {
+        _switching = true;
+        try {
+          _usingCloudFallback = false;
+          _directFailCount = 0;
+          final switched = await _startWithTarget(_CameraTarget(
+            host: _activeDirectHost,
+            baseUrl: 'http://$_activeDirectHost:$kReskCameraPort',
+            quality: 72,
+            minIntervalMs: 50,
+            modeLabel: '局域网直连',
+          ));
+          if (switched) {
+            showToast('摄像头已切回局域网直连');
+            _startHealthMonitor();
+          }
+        } finally {
+          _switching = false;
+        }
+      }
+    } else {
+      if (ok) {
+        _directFailCount = 0;
+      } else {
+        _directFailCount++;
+        if (_directFailCount >= 2) {
+          _switching = true;
+          try {
+            final cloudUrl = await _fetchCloudCameraUrl();
+            if (cloudUrl != null && streaming) {
+              _usingCloudFallback = true;
+              _directFailCount = 0;
+              final switched = await _startWithTarget(_CameraTarget(
+                host: '',
+                baseUrl: cloudUrl,
+                quality: 60,
+                minIntervalMs: 100,
+                modeLabel: '云端隧道(备用)',
+              ));
+              if (switched) {
+                showToast('直连中断，摄像头已切至云端备用');
+                _startHealthMonitor();
+              }
+            }
+          } finally {
+            _switching = false;
+          }
+        }
+      }
+    }
+  }
+
+  static Future<bool> _startWithTarget(_CameraTarget target) async {
+    final ok = await _kPlatformChannel.invokeMethod<bool>(
+      'startCameraStream',
+      <String, Object>{
+        'host': target.host,
+        'port': kReskCameraPort,
+        'baseUrl': target.baseUrl,
+        'token': _kReskActionToken,
+        'position': position,
+        'quality': target.quality,
+        'minIntervalMs': target.minIntervalMs,
+      },
+    );
+    streaming = ok == true;
+    lastModeLabel = target.modeLabel;
+    return streaming;
+  }
+
   /// Automatically start streaming when a remote desktop session connects
-  /// (supports both Plan 1 direct LAN and Plan 2 cloud tunnel).
+  /// (prefers Plan 1 direct LAN, auto-falls back to Plan 2 cloud tunnel).
   static Future<bool> startAutoIfDirect() async {
     if (!isOhos || !autoEnabled) return false;
     return start();
@@ -113,29 +255,19 @@ class OhosCameraStreamController {
 
   static Future<bool> start({String? overridePosition}) async {
     if (!isOhos) return false;
+    if (overridePosition != null) {
+      position = overridePosition == 'back' ? 'back' : 'front';
+    }
     final target = await _resolveTarget();
     if (target == null) {
       return false;
     }
-    if (overridePosition != null) {
-      position = overridePosition == 'back' ? 'back' : 'front';
-    }
     try {
-      final ok = await _kPlatformChannel.invokeMethod<bool>(
-        'startCameraStream',
-        <String, Object>{
-          'host': target.host,
-          'port': kReskCameraPort,
-          'baseUrl': target.baseUrl,
-          'token': _kReskActionToken,
-          'position': position,
-          'quality': target.quality,
-          'minIntervalMs': target.minIntervalMs,
-        },
-      );
-      streaming = ok == true;
-      lastModeLabel = target.modeLabel;
-      return streaming;
+      final ok = await _startWithTarget(target);
+      if (ok) {
+        _startHealthMonitor();
+      }
+      return ok;
     } catch (_) {
       streaming = false;
       return false;
@@ -144,6 +276,10 @@ class OhosCameraStreamController {
 
   static Future<void> stop() async {
     if (!isOhos) return;
+    _healthTimer?.cancel();
+    _healthTimer = null;
+    _usingCloudFallback = false;
+    _directFailCount = 0;
     streaming = false;
     try {
       await _kPlatformChannel.invokeMethod<void>('stopCameraStream');
