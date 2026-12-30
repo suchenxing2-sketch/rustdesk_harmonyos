@@ -97,9 +97,94 @@ class OhosDirectTransfer {
     unawaited(_pollOnce());
   }
 
-  static void stopPolling() {
+  static Future<void> stopPolling() async {
     _pollTimer?.cancel();
     _pollTimer = null;
+  }
+
+  /// Save in-memory image bytes (e.g. annotated screenshot) to the HarmonyOS
+  /// Gallery via the permissionless confirmation dialog, with Downloads fallback.
+  static Future<void> saveBytesToGallery(
+      Uint8List bytes, String filename) async {
+    if (!isOhos) return;
+    final filesDir =
+        await _kPlatformChannel.invokeMethod<String>('getFilesDir') ?? '';
+    if (filesDir.isEmpty) {
+      showToast('无法获取应用存储目录');
+      return;
+    }
+    final inboxDir = Directory('$filesDir/resk_inbox');
+    if (!await inboxDir.exists()) {
+      await inboxDir.create(recursive: true);
+    }
+    final tempPath = '${inboxDir.path}/$filename';
+    await File(tempPath).writeAsBytes(bytes, flush: true);
+    try {
+      final res = await _kPlatformChannel
+          .invokeMapMethod<String, dynamic>(
+            'saveImageToGallery',
+            {'tempPath': tempPath, 'filename': filename},
+          )
+          .timeout(const Duration(seconds: 30));
+      if (res != null && res['ok'] == true) {
+        showToast('批注截图已存入图库：${res['name'] ?? filename}');
+        return;
+      }
+      if (res != null && res['cancelled'] == true) {
+        showToast('已取消保存到图库');
+        return;
+      }
+    } catch (_) {
+      // Fallback to Download/Resk直传 below
+    }
+    try {
+      final res = await _kPlatformChannel
+          .invokeMapMethod<String, dynamic>(
+            'saveToDownloadDir',
+            {'tempPath': tempPath, 'filename': filename},
+          )
+          .timeout(const Duration(seconds: 20));
+      showToast('批注截图已存到 下载/Resk直传：${res?['name'] ?? filename}');
+    } catch (e) {
+      showToast('保存批注截图失败: $e');
+    }
+  }
+
+  /// Upload in-memory image bytes directly to PC (`D:\桌面\Resk直传`).
+  static Future<void> uploadBytesToPc(Uint8List bytes, String filename) async {
+    if (!isOhos) return;
+    final host = await _resolveDirectPcHost();
+    if (host == null) {
+      showToast('当前为云端隧道模式，请先切回局域网直连');
+      return;
+    }
+    final filesDir =
+        await _kPlatformChannel.invokeMethod<String>('getFilesDir') ?? '';
+    if (filesDir.isEmpty) {
+      showToast('无法获取应用存储目录');
+      return;
+    }
+    final inboxDir = Directory('$filesDir/resk_inbox');
+    if (!await inboxDir.exists()) {
+      await inboxDir.create(recursive: true);
+    }
+    final tempPath = '${inboxDir.path}/$filename';
+    await File(tempPath).writeAsBytes(bytes, flush: true);
+    try {
+      final saved = await _uploadOne(
+        host: host,
+        item: _PickedTransferItem(
+          path: tempPath,
+          name: filename,
+          size: bytes.length,
+        ),
+        dest: ReskTransferDest.folder,
+        customDir: '',
+      );
+      showToast('批注截图已直传到电脑：桌面/Resk直传/${saved ?? filename}');
+    } catch (e) {
+      showToast('直传批注截图失败: $e');
+    }
   }
 
   static Future<void> _pollOnce() async {

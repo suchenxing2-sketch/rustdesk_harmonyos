@@ -1,7 +1,8 @@
 import 'dart:async';
-import 'dart:ui' show PointerDeviceKind;
+import 'dart:ui' show ImageByteFormat, PointerDeviceKind;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
@@ -104,6 +105,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   bool _ohosDragSelectMode = false;
   bool _ohosInkEnabled = false;
   final OhosInkController _ohosInkController = OhosInkController();
+  final GlobalKey _ohosInkCaptureKey = GlobalKey();
   String _value = '';
   Orientation? _currentOrientation;
   Size? _lastOhosWindowSize;
@@ -1457,7 +1459,66 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   // also reach the canvas recognizers, which would send it to the remote as a mouse event.
   // The cursor and the touch-mode virtual mouse stay above the bar, as they were inside the canvas
   // stack. The mouse-mode virtual mouse stays inside the region: see getBodyForMobile.
-  Widget withKeyHelpTools(Widget body) => Stack(children: [
+  Future<void> _saveOhosInkSnapshot() async {
+    final boundary = _ohosInkCaptureKey.currentContext?.findRenderObject()
+        as RenderRepaintBoundary?;
+    if (boundary == null) {
+      showToast('无法截取当前画面');
+      return;
+    }
+    Uint8List? pngBytes;
+    try {
+      final dpr = MediaQuery.of(context).devicePixelRatio.clamp(1.0, 2.0);
+      final img = await boundary.toImage(pixelRatio: dpr);
+      final byteData = await img.toByteData(format: ImageByteFormat.png);
+      img.dispose();
+      pngBytes = byteData?.buffer.asUint8List();
+    } catch (e) {
+      showToast('截图失败: $e');
+      return;
+    }
+    if (pngBytes == null || pngBytes.isEmpty || !mounted) {
+      showToast('截图数据为空');
+      return;
+    }
+    final now = DateTime.now();
+    String p2(int v) => v.toString().padLeft(2, '0');
+    final filename =
+        'Resk批注_${now.year}${p2(now.month)}${p2(now.day)}_${p2(now.hour)}${p2(now.minute)}${p2(now.second)}.png';
+
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('保存批注图'),
+        content: const Text('请选择要保存的位置：'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(null),
+            child: const Text('取消'),
+          ),
+          TextButton.icon(
+            icon: const Icon(Icons.photo_library_outlined),
+            label: const Text('存入图库'),
+            onPressed: () => Navigator.of(ctx).pop('gallery'),
+          ),
+          ElevatedButton.icon(
+            icon: const Icon(Icons.upload_file),
+            label: const Text('直传到电脑'),
+            onPressed: () => Navigator.of(ctx).pop('pc'),
+          ),
+        ],
+      ),
+    );
+    if (choice == 'gallery') {
+      await OhosDirectTransfer.saveBytesToGallery(pngBytes, filename);
+    } else if (choice == 'pc') {
+      await OhosDirectTransfer.uploadBytesToPc(pngBytes, filename);
+    }
+  }
+
+  Widget withKeyHelpTools(Widget body) => RepaintBoundary(
+        key: _ohosInkCaptureKey,
+        child: Stack(children: [
         Positioned.fill(child: body),
         Obx(() {
           final chatKeyboardRequested =
@@ -1480,13 +1541,15 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           Positioned.fill(
             child: OhosInkOverlay(
               controller: _ohosInkController,
+              onSave: _saveOhosInkSnapshot,
               onClose: () {
                 setState(() => _ohosInkEnabled = false);
                 _overlayRevision.value++;
               },
             ),
           ),
-      ]);
+      ]),
+      );
 
   Widget getBodyForMobile() {
     return Container(

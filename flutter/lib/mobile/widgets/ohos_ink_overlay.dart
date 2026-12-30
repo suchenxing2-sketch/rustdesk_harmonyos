@@ -69,11 +69,13 @@ class OhosInkController {
 class OhosInkOverlay extends StatefulWidget {
   final OhosInkController controller;
   final VoidCallback onClose;
+  final Future<void> Function()? onSave;
 
   const OhosInkOverlay({
     super.key,
     required this.controller,
     required this.onClose,
+    this.onSave,
   });
 
   @override
@@ -95,6 +97,7 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
   OhosInkStroke? _activeStroke;
   int? _activePointer;
   Offset? _toolbarPos; // null = centered near top
+  bool _saving = false;
 
   bool _isStylus(PointerDeviceKind kind) =>
       kind == PointerDeviceKind.stylus ||
@@ -190,6 +193,7 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
           ),
         ),
         // Floating draggable whiteboard toolbar
+        if (!_saving)
         Positioned(
           left: _toolbarPos?.dx,
           top: _toolbarPos?.dy ?? defaultTop,
@@ -329,6 +333,26 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
                           icon: const Icon(Icons.delete_outline, size: 19),
                           onPressed: c.clear,
                         ),
+                        // Save / send annotated screenshot
+                        if (widget.onSave != null)
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(
+                                minWidth: 32, minHeight: 32),
+                            tooltip: '保存/直传批注图',
+                            color: Colors.lightGreenAccent,
+                            icon: const Icon(Icons.save_alt, size: 19),
+                            onPressed: () async {
+                              setState(() => _saving = true);
+                              await WidgetsBinding.instance.endOfFrame;
+                              try {
+                                await widget.onSave!();
+                              } finally {
+                                if (mounted) setState(() => _saving = false);
+                              }
+                            },
+                          ),
                         // Close whiteboard mode
                         IconButton(
                           visualDensity: VisualDensity.compact,
