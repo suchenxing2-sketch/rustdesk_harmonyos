@@ -1310,6 +1310,37 @@ class InputModel {
   }
 
   void legacyKeyboardModeRaw(RawKeyEvent e) {
+    if (isOhos) {
+      // Clear stale cached modifiers if the incoming event reports none, so a
+      // missed modifier KeyUp can never swallow subsequent letters as shortcuts.
+      if (e is RawKeyDownEvent &&
+          !e.isAltPressed &&
+          !e.isControlPressed &&
+          !e.isShiftPressed &&
+          !e.isMetaPressed) {
+        alt = false;
+        ctrl = false;
+        shift = false;
+        command = false;
+      }
+      final label = _resolveRawKeyLabel(e);
+      final isPlainLowerLetter = label.length == 1 &&
+          label.codeUnitAt(0) >= 0x61 &&
+          label.codeUnitAt(0) <= 0x7A &&
+          !alt &&
+          !ctrl &&
+          !shift &&
+          !command;
+      if (isPlainLowerLetter) {
+        // Send unmodified a-z as a single press packet on HarmonyOS: halves
+        // packets, avoids down/up interleaving under Wi-Fi jitter, and keeps
+        // rapid pinyin typing crisp.
+        if (e is RawKeyDownEvent) {
+          inputKey(label, down: false, press: true);
+        }
+        return;
+      }
+    }
     if (e is RawKeyDownEvent) {
       if (e.repeat) {
         sendRawKey(e, press: true);
@@ -1322,11 +1353,25 @@ class InputModel {
     }
   }
 
-  void sendRawKey(RawKeyEvent e, {bool? down, bool? press}) {
-    // for maximum compatibility
-    final label = physicalKeyMap[e.physicalKey.usbHidUsage] ??
+  String _resolveRawKeyLabel(RawKeyEvent e) {
+    var label = physicalKeyMap[e.physicalKey.usbHidUsage] ??
         logicalKeyMap[e.logicalKey.keyId] ??
         e.logicalKey.keyLabel;
+    if (label.isEmpty && (e.character ?? '').isNotEmpty) {
+      label = e.character!;
+    }
+    if (isOhos && label.isEmpty && e is RawKeyDownEvent) {
+      debugPrint(
+          'ReskKeyEmpty: hid=0x${e.physicalKey.usbHidUsage.toRadixString(16)} '
+          'log=0x${e.logicalKey.keyId.toRadixString(16)}');
+    }
+    return label;
+  }
+
+  void sendRawKey(RawKeyEvent e, {bool? down, bool? press}) {
+    // for maximum compatibility
+    final label = _resolveRawKeyLabel(e);
+    if (label.isEmpty) return;
     inputKey(label, down: down, press: press ?? false);
   }
 
