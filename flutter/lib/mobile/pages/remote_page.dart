@@ -1232,6 +1232,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 icon: Icon(Icons.fit_screen),
                 onPressed: () {
                   gFFI.canvasModel.resetToFit();
+                  if (isOhos) {
+                    _ohosActionBtnOffset.value = null;
+                  }
                 },
               ),
               Obx(() => IconButton(
