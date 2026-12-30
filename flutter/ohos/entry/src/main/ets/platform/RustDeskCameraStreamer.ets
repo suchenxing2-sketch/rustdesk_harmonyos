@@ -449,9 +449,10 @@ export class RustDeskCameraStreamer {
         readTimeout: timeoutMs,
       });
       if (typeof resp.result === 'string' && resp.result.length > 0) {
-        const parsed = JSON.parse(resp.result) as Record<string, Object>;
-        const wantLens = parsed['lens'];
-        if ((wantLens === 'front' || wantLens === 'back') && wantLens !== this.position) {
+        const isFront = resp.result.includes('"lens": "front"') || resp.result.includes('"lens":"front"');
+        const isBack = resp.result.includes('"lens": "back"') || resp.result.includes('"lens":"back"');
+        const wantLens = isFront ? 'front' : (isBack ? 'back' : '');
+        if (wantLens.length > 0 && wantLens !== this.position) {
           console.info(`ReskCam remote lens switch: ${this.position} -> ${wantLens}`);
           this.switchPosition(wantLens).catch(() => {
           });
