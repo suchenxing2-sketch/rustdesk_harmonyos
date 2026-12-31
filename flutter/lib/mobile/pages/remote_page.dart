@@ -1147,6 +1147,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
     return WillPopScope(
       onWillPop: () async {
+        // On HarmonyOS, pressing ESC on an external keyboard can arrive as a
+        // system back event. Never exit the remote session from back/ESC;
+        // users close the session explicitly via the bottom bar X button.
+        if (isOhos) {
+          return false;
+        }
         clientClose(sessionId, gFFI);
         return false;
       },
@@ -1224,6 +1230,14 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         !_showEdit &&
         event.physicalKey.usbHidUsage != 0) {
       _lastHardwareKeyAt = DateTime.now();
+    }
+    if (isOhos &&
+        !_showEdit &&
+        (event.logicalKey == LogicalKeyboardKey.escape ||
+            event.physicalKey == PhysicalKeyboardKey.escape) &&
+        !_physicalFocusNode.hasPrimaryFocus) {
+      inputModel.handleKeyEvent(event);
+      return true;
     }
     return handleMobileLocalKeyEvent(event,
         remoteFocused: _physicalFocusNode.hasPrimaryFocus,
