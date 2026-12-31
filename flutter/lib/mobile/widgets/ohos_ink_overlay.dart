@@ -49,6 +49,7 @@ class OhosInkController {
   bool eraserActive = false;
   OhosEraserMode eraserMode = OhosEraserMode.partial;
   bool penOnly = false; // true = stylus draws, fingers operate PC; false = stylus + finger draw
+  bool showOnPc = false; // true = show accumulated strokes on PC transparent overlay
   Offset scrollOffset = Offset.zero; // accumulated canvas offset from scrolling
   GlobalKey? toolbarKey;
 
@@ -163,6 +164,12 @@ class OhosInkController {
     notify();
   }
 
+  void setScrollOffset(Offset offset) {
+    if (scrollOffset == offset) return;
+    scrollOffset = offset;
+    notify();
+  }
+
   void undo() {
     if (strokes.isEmpty) return;
     strokes.removeLast();
@@ -235,6 +242,7 @@ class OhosInkOverlay extends StatefulWidget {
   final Future<void> Function()? onSendToPc;
   final VoidCallback? onResetFit;
   final ValueChanged<bool>? onPenOnlyChanged;
+  final ValueChanged<bool>? onToggleShowOnPc;
   final void Function(double scaleDelta, Offset focalPoint, Offset panDelta)?
       onTwoFingerTransform;
 
@@ -248,6 +256,7 @@ class OhosInkOverlay extends StatefulWidget {
     this.onSendToPc,
     this.onResetFit,
     this.onPenOnlyChanged,
+    this.onToggleShowOnPc,
     this.onTwoFingerTransform,
   });
 
@@ -702,6 +711,24 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
                                 ),
                               ),
                             ),
+                            if (widget.onToggleShowOnPc != null)
+                              _toolIcon(
+                                icon: c.showOnPc
+                                    ? Icons.desktop_windows
+                                    : Icons.desktop_windows_outlined,
+                                tooltip: c.showOnPc
+                                    ? '隐藏电脑批注'
+                                    : '投到电脑显示',
+                                color: c.showOnPc
+                                    ? Colors.lightBlueAccent
+                                    : Colors.white70,
+                                active: c.showOnPc,
+                                onPressed: () {
+                                  final next = !c.showOnPc;
+                                  setState(() => c.showOnPc = next);
+                                  widget.onToggleShowOnPc!(next);
+                                },
+                              ),
                             _toolIcon(
                               icon: Icons.undo,
                               tooltip: '撤销',

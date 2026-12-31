@@ -34,7 +34,7 @@ import '../../utils/ohos_session_window.dart';
 import '../widgets/dialog.dart';
 import '../widgets/custom_scale_widget.dart';
 import '../widgets/ohos_ink_overlay.dart';
-import '../widgets/ohos_scroll_tracker.dart';
+import '../../utils/ohos_ink_sync.dart';
 
 final initText = '1' * 1024;
 
@@ -107,8 +107,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   bool _ohosInkEnabled = false;
   final OhosInkController _ohosInkController = OhosInkController();
   final GlobalKey _ohosInkCaptureKey = GlobalKey();
-  final GlobalKey _ohosVideoCaptureKey = GlobalKey();
-  OhosScrollTracker? _ohosScrollTracker;
+  OhosInkSync? _ohosInkSync;
   String _value = '';
   Orientation? _currentOrientation;
   Size? _lastOhosWindowSize;
@@ -207,20 +206,23 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       ohosMiniWindow.addListener(_onOhosMiniWindowChanged);
       gFFI.ffiModel.addListener(_syncOhosLandscapeMultiWindow);
       gFFI.canvasModel.addListener(_syncOhosLandscapeMultiWindow);
-      _ohosScrollTracker = OhosScrollTracker(
-        videoBoundaryKey: _ohosVideoCaptureKey,
-        getCanvasScale: () {
-          var s = gFFI.canvasModel.scale;
-          if (gFFI.ffiModel.isPeerLinux) {
-            final displays = gFFI.ffiModel.pi.getCurDisplays();
-            if (displays.isNotEmpty) s = s / displays[0].scale;
+      _ohosInkSync = OhosInkSync(
+        controller: _ohosInkController,
+        getCanvasSize: () {
+          final displays = gFFI.ffiModel.pi.getCurDisplays();
+          if (displays.isNotEmpty) {
+            final d = displays[0];
+            if (d.width > 10 && d.height > 10) {
+              return Size(d.width.toDouble(), d.height.toDouble());
+            }
           }
-          return s;
+          final img = gFFI.imageModel.image;
+          if (img != null && img.width > 10 && img.height > 10) {
+            return Size(img.width.toDouble(), img.height.toDouble());
+          }
+          return const Size(1920, 1080);
         },
-        hasStrokes: () => _ohosInkEnabled && _ohosInkController.strokes.isNotEmpty,
-        onScrollDelta: _ohosInkController.addScrollDelta,
       );
-      inputModel.onOhosWheelScroll = _ohosScrollTracker!.onWheelScroll;
       _syncOhosLandscapeMultiWindow();
     }
     gFFI.chatModel
@@ -303,12 +305,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       unawaited(platformFFI.setPointerVisible(true));
       unawaited(OhosCameraStreamController.stop());
       OhosDirectTransfer.stopPolling();
-      if (_ohosScrollTracker != null &&
-          inputModel.onOhosWheelScroll == _ohosScrollTracker!.onWheelScroll) {
-        inputModel.onOhosWheelScroll = null;
-      }
-      _ohosScrollTracker?.dispose();
-      _ohosScrollTracker = null;
+      _ohosInkSync?.dispose();
+      _ohosInkSync = null;
       _ohosInkController.dispose();
       _ohosPointerHidden = false;
     } else {
@@ -1072,12 +1070,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             final inkPenOnly =
                 isOhos && _ohosInkEnabled && _ohosInkController.penOnly;
             final useTouchRegion = !physicalMouse || inkPenOnly;
-            final mobileBody = isOhos
-                ? RepaintBoundary(
-                    key: _ohosVideoCaptureKey,
-                    child: getBodyForMobile(),
-                  )
-                : getBodyForMobile();
+            final mobileBody = getBodyForMobile();
             return Container(
               color: MyTheme.canvasColor,
               child: _wrapOhosThreeFingerSwipe(withKeyHelpTools(!useTouchRegion
@@ -1605,6 +1598,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               onPenOnlyChanged: (_) {
                 setState(() {});
                 _overlayRevision.value++;
+              },
+              onToggleShowOnPc: (show) {
+                unawaited(_ohosInkSync?.toggleShowOnPc(show));
               },
               onTwoFingerTransform: (scaleDelta, focalPoint, panDelta) {
                 gFFI.canvasModel.updateScale(scaleDelta, focalPoint);
