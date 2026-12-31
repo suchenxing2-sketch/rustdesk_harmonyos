@@ -35,6 +35,7 @@ import '../widgets/dialog.dart';
 import '../widgets/custom_scale_widget.dart';
 import '../widgets/ohos_ink_overlay.dart';
 import '../../utils/ohos_ink_sync.dart';
+import '../../utils/ohos_mic_stream.dart';
 
 final initText = '1' * 1024;
 
@@ -304,6 +305,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       unawaited(platformFFI.clearCustomCursor());
       unawaited(platformFFI.setPointerVisible(true));
       unawaited(OhosCameraStreamController.stop());
+      unawaited(OhosMicStreamController.stop());
       OhosDirectTransfer.stopPolling();
       _ohosInkSync?.dispose();
       _ohosInkSync = null;
@@ -1424,6 +1426,21 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       gFFI.canvasModel.resetToFit();
                     }
                     _overlayRevision.value++;
+                  },
+                ),
+                IconButton(
+                  color: OhosMicStreamController.streaming
+                      ? Colors.lightGreenAccent
+                      : Colors.white,
+                  tooltip: OhosMicStreamController.streaming
+                      ? '关闭远程麦克风'
+                      : '开启远程麦克风',
+                  icon: Icon(OhosMicStreamController.streaming
+                      ? Icons.mic
+                      : Icons.mic_none),
+                  onPressed: () async {
+                    await OhosMicStreamController.toggle();
+                    if (mounted) setState(() {});
                   },
                 ),
               // Open direct file/image transfer dialog (Pad/Phone <-> PC).

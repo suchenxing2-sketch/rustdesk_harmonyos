@@ -22,6 +22,7 @@ import { RustDeskSessionLaunch, RustDeskSessionWindows } from './RustDeskSession
 import { disableImePreviewText, RustDeskKeyboardVisibility } from './RustDeskSoftKeyboard';
 import { RustDeskVideoTextures } from './RustDeskVideoTexture';
 import { RustDeskCameraStreamer } from './RustDeskCameraStreamer';
+import { RustDeskMicStreamer } from './RustDeskMicStreamer';
 
 const METHOD_CHANNEL_NAME = 'com.carriez.flutter_hbb/platform';
 
@@ -34,6 +35,7 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
   private keyboardVisibility: RustDeskKeyboardVisibility | null = null;
   private abilityContext: common.UIAbilityContext | null = null;
   private readonly cameraStreamer: RustDeskCameraStreamer = new RustDeskCameraStreamer();
+  private readonly micStreamer: RustDeskMicStreamer = new RustDeskMicStreamer();
   private continuousTaskId: number | null = null;
   private continuousTaskStart: Promise<void> | null = null;
   private sessionLaunch: RustDeskSessionLaunch | null;
@@ -375,6 +377,9 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
     this.cameraStreamer.stop(true).catch(() => {
     });
     this.cameraStreamer.setContext(null);
+    this.micStreamer.stop().catch(() => {
+    });
+    this.micStreamer.setContext(null);
     this.landscapeMultiWindowEnabled = false;
     this.windowDecorHidden = false;
     this.cancelCaptionRetry();
@@ -394,6 +399,7 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
   onAttachedToAbility(binding: AbilityPluginBinding): void {
     this.abilityContext = binding.getAbility().context;
     this.cameraStreamer.setContext(this.abilityContext);
+    this.micStreamer.setContext(this.abilityContext);
     this.abilityContext.eventHub.on('EVENT_OHOS_MOUSE_DELTA', this.onMouseRawDelta);
     try {
       inputDevice.on('change', this.onInputDeviceChange);
@@ -412,6 +418,9 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
     this.cameraStreamer.stop(true).catch(() => {
     });
     this.cameraStreamer.setContext(null);
+    this.micStreamer.stop().catch(() => {
+    });
+    this.micStreamer.setContext(null);
     // An explicitly started host survives Ability recreation, so its continuous-task indicator
     // must remain active until the local Stop service action tears both down.
     this.abilityContext = null;
@@ -703,6 +712,23 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
         }
         case 'getCameraStreamState':
           result.success(this.cameraStreamer.getState());
+          return;
+        case 'startMicStream': {
+          const host = (call.argument('host') as string | null) ?? '';
+          const port = (call.argument('port') as number | null) ?? 21123;
+          const token = (call.argument('token') as string | null) ?? 'reboot-2026';
+          this.micStreamer.start({ host, port, token })
+            .then((ok: boolean) => result.success(ok))
+            .catch((error: Error) => result.error('OHOS_MIC_ERROR', this.errorMessage(error), null));
+          return;
+        }
+        case 'stopMicStream':
+          this.micStreamer.stop()
+            .then(() => result.success(null))
+            .catch((error: Error) => result.error('OHOS_MIC_ERROR', this.errorMessage(error), null));
+          return;
+        case 'getMicStreamState':
+          result.success(this.micStreamer.getState());
           return;
         case 'pickGalleryMedia':
           this.pickGalleryMedia()
