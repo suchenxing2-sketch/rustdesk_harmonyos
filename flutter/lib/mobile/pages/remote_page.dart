@@ -1315,18 +1315,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   Widget getBottomAppBar() {
     final ffiModel = Provider.of<FfiModel>(context);
-    return Listener(
-      key: _ohosBottomBarKey,
-      behavior: HitTestBehavior.opaque,
-      child: BottomAppBar(
-      elevation: 10,
-      color: MyTheme.accent,
-      child: Row(
-        mainAxisSize: MainAxisSize.max,
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: <Widget>[
-          Row(
-              children: <Widget>[
+    final isCompactBar = MediaQuery.of(context).size.width < 640;
+    final leftButtons = <Widget>[
                     IconButton(
                       color: Colors.white,
                       icon: Icon(Icons.clear),
@@ -1430,10 +1420,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                         showActions(widget.id);
                       },
                     ),
-                  ]),
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
+                  ];
+    final rightButtons = <Widget>[
               // Toggle local zero-latency whiteboard annotation overlay (Seewo-style).
               if (isOhos)
                 IconButton(
@@ -1524,11 +1512,56 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                             setState(() => _showBar = !_showBar);
                           },
                   )),
-            ],
-          ),
-        ],
+            ];
+    return Listener(
+      key: _ohosBottomBarKey,
+      behavior: HitTestBehavior.opaque,
+      child: BottomAppBar(
+        elevation: 10,
+        color: MyTheme.accent,
+        padding: isCompactBar
+            ? const EdgeInsets.symmetric(horizontal: 4, vertical: 2)
+            : null,
+        child: isCompactBar
+            ? IconButtonTheme(
+                data: IconButtonThemeData(
+                  style: IconButton.styleFrom(
+                    padding: EdgeInsets.zero,
+                    minimumSize: const Size(38, 38),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                      children: leftButtons,
+                    ),
+                    const Divider(
+                      height: 1,
+                      thickness: 0.5,
+                      color: Colors.white24,
+                    ),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                      children: rightButtons,
+                    ),
+                  ],
+                ),
+              )
+            : Row(
+                mainAxisSize: MainAxisSize.max,
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: <Widget>[
+                  Row(children: leftButtons),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: rightButtons,
+                  ),
+                ],
+              ),
       ),
-    ),
     );
   }
 
