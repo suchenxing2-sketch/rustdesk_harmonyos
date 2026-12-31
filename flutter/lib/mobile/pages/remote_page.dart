@@ -141,6 +141,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   final ValueNotifier<int> _overlayRevision = ValueNotifier<int>(0);
   // Bottom-right offset (right, bottom) for the draggable OHOS action button.
   final ValueNotifier<Offset?> _ohosActionBtnOffset = ValueNotifier<Offset?>(null);
+  final GlobalKey _ohosActionBtnKey = GlobalKey();
+  final GlobalKey _ohosBottomBarKey = GlobalKey();
+  bool _ohosActionBtnPointerActive = false;
   Offset? _ohosActionBtnDownGlobal;
   Offset? _ohosActionBtnDownOffset;
   bool _ohosActionBtnMoved = false;
@@ -235,6 +238,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       if (isOhos) {
         unawaited(OhosCameraStreamController.startAutoIfDirect());
         OhosDirectTransfer.startPolling();
+        OhosMicStreamController.startAutoPolling();
       }
       gFFI.recordingModel
           .updateStatus(bind.sessionGetIsRecording(sessionId: gFFI.sessionId));
@@ -305,7 +309,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       unawaited(platformFFI.clearCustomCursor());
       unawaited(platformFFI.setPointerVisible(true));
       unawaited(OhosCameraStreamController.stop());
-      unawaited(OhosMicStreamController.stop());
+      OhosMicStreamController.stopAutoPolling();
+      unawaited(OhosMicStreamController.stop(silent: true));
       OhosDirectTransfer.stopPolling();
       _ohosInkSync?.dispose();
       _ohosInkSync = null;
@@ -841,6 +846,16 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     });
   }
 
+  bool _isGlobalPointInKey(GlobalKey key, Offset globalPos) {
+    final ctx = key.currentContext;
+    if (ctx == null) return false;
+    final box = ctx.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize || !box.attached) return false;
+    final topLeft = box.localToGlobal(Offset.zero);
+    final rect = topLeft & box.size;
+    return rect.contains(globalPos);
+  }
+
   Widget _buildOhosDraggableActionButton(bool keyboardIsVisible) {
     final double size = keyboardIsVisible ? 39.0 : 28.0; // 70% of 56 / 40
     const double iconSize = 17.0; // ~70% of 24
@@ -879,8 +894,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                   right: currentRight,
                   bottom: currentBottom,
                   child: Listener(
+                    key: _ohosActionBtnKey,
                     behavior: HitTestBehavior.opaque,
                     onPointerDown: (e) {
+                      _ohosActionBtnPointerActive = true;
                       _ohosActionBtnDownGlobal = e.position;
                       _ohosActionBtnDownOffset =
                           Offset(currentRight, currentBottom);
@@ -903,6 +920,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                           Offset(nextRight, nextBottom);
                     },
                     onPointerUp: (e) {
+                      _ohosActionBtnPointerActive = false;
                       final down = _ohosActionBtnDownGlobal;
                       final moved = _ohosActionBtnMoved;
                       _ohosActionBtnDownGlobal = null;
@@ -915,6 +933,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       }
                     },
                     onPointerCancel: (_) {
+                      _ohosActionBtnPointerActive = false;
                       _ohosActionBtnDownGlobal = null;
                       _ohosActionBtnDownOffset = null;
                       _ohosActionBtnMoved = false;
@@ -1251,8 +1270,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           : MouseCursor.defer,
       blockPointerAt: (pos) =>
           isOhos &&
-          _ohosInkEnabled &&
-          _ohosInkController.isGlobalPointOverToolbar(pos),
+          (_ohosActionBtnPointerActive ||
+              _isGlobalPointInKey(_ohosActionBtnKey, pos) ||
+              (_showBar && _isGlobalPointInKey(_ohosBottomBarKey, pos)) ||
+              (_ohosInkEnabled &&
+                  _ohosInkController.isGlobalPointOverToolbar(pos))),
       onEnter: (evt) {
         if (isOhos && evt.kind == PointerDeviceKind.mouse) {
           _ohosMouseInside = true;
@@ -1293,7 +1315,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   Widget getBottomAppBar() {
     final ffiModel = Provider.of<FfiModel>(context);
-    return BottomAppBar(
+    return Listener(
+      key: _ohosBottomBarKey,
+      behavior: HitTestBehavior.opaque,
+      child: BottomAppBar(
       elevation: 10,
       color: MyTheme.accent,
       child: Row(
@@ -1428,19 +1453,25 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     _overlayRevision.value++;
                   },
                 ),
-                IconButton(
-                  color: OhosMicStreamController.streaming
-                      ? Colors.lightGreenAccent
-                      : Colors.white,
-                  tooltip: OhosMicStreamController.streaming
-                      ? '关闭远程麦克风'
-                      : '开启远程麦克风',
-                  icon: Icon(OhosMicStreamController.streaming
-                      ? Icons.mic
-                      : Icons.mic_none),
-                  onPressed: () async {
-                    await OhosMicStreamController.toggle();
-                    if (mounted) setState(() {});
+                ValueListenableBuilder<bool>(
+                  valueListenable: OhosMicStreamController.streamingNotifier,
+                  builder: (context, isStreaming, _) {
+                    final isManual = OhosMicStreamController.manualOn;
+                    return IconButton(
+                      color: isStreaming
+                          ? Colors.lightGreenAccent
+                          : Colors.white,
+                      tooltip: isStreaming
+                          ? (isManual
+                              ? '关闭远程麦克风（手动开启中）'
+                              : '关闭远程麦克风（自动接入中）')
+                          : '开启远程麦克风（支持按需自动接入）',
+                      icon: Icon(isStreaming ? Icons.mic : Icons.mic_none),
+                      onPressed: () async {
+                        await OhosMicStreamController.toggle();
+                        if (mounted) setState(() {});
+                      },
+                    );
                   },
                 ),
               // Open direct file/image transfer dialog (Pad/Phone <-> PC).
@@ -1497,6 +1528,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           ),
         ],
       ),
+    ),
     );
   }
 
