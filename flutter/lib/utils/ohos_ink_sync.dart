@@ -31,6 +31,7 @@ class OhosInkSync {
   bool _applyingRemoteScroll = false;
   int _lastSeq = -1;
   int _lastStrokeCount = 0;
+  bool _serverHasStrokes = false;
   String? _cachedHost;
   DateTime? _hostCheckedAt;
   DateTime? _backoffUntil;
@@ -41,7 +42,7 @@ class OhosInkSync {
   }) {
     controller.revision.addListener(_onControllerRevision);
     _pollTimer =
-        Timer.periodic(const Duration(milliseconds: 110), (_) => _pollDelta());
+        Timer.periodic(const Duration(milliseconds: 45), (_) => _pollDelta());
   }
 
   void dispose() {
@@ -59,6 +60,7 @@ class OhosInkSync {
     final count = controller.strokes.length;
     if (count == 0 && _lastStrokeCount > 0) {
       _lastStrokeCount = 0;
+      _serverHasStrokes = false;
       unawaited(clearPc());
       return;
     }
@@ -140,12 +142,15 @@ class OhosInkSync {
           'p': pts,
         });
       }
-      await _postJson('/ink/sync', <String, dynamic>{
+      final res = await _postJson('/ink/sync', <String, dynamic>{
         'canvasW': cw,
         'canvasH': ch,
         'showOnPc': controller.showOnPc,
         'strokes': strokesJson,
       });
+      if (res != null && ((res['strokeCount'] as num?)?.toInt() ?? 0) > 0) {
+        _serverHasStrokes = true;
+      }
     } finally {
       _syncInFlight = false;
       if (_syncPending && !_disposed && !_clearing) {
@@ -165,6 +170,33 @@ class OhosInkSync {
     try {
       final res = await _getJson('/ink/delta');
       if (_disposed || _clearing || res == null) return;
+      final visible = res['visible'];
+      if (visible is bool && controller.remoteVisible != visible) {
+        _applyingRemoteScroll = true;
+        try {
+          controller.setRemoteVisible(visible);
+        } finally {
+          _applyingRemoteScroll = false;
+        }
+      }
+      final serverCount = (res['strokeCount'] as num?)?.toInt();
+      if (serverCount != null && serverCount > 0) {
+        _serverHasStrokes = true;
+      } else if (serverCount == 0 &&
+          _serverHasStrokes &&
+          controller.strokes.isNotEmpty &&
+          !_syncInFlight &&
+          !_syncPending) {
+        _applyingRemoteScroll = true;
+        try {
+          _lastStrokeCount = 0;
+          _serverHasStrokes = false;
+          controller.clear();
+        } finally {
+          _applyingRemoteScroll = false;
+        }
+        return;
+      }
       final seq = (res['seq'] as num?)?.toInt();
       if (seq == null) return;
       if (_lastSeq == -1) {

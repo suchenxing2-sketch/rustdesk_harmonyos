@@ -50,6 +50,7 @@ class OhosInkController {
   OhosEraserMode eraserMode = OhosEraserMode.partial;
   bool penOnly = false; // true = stylus draws, fingers operate PC; false = stylus + finger draw
   bool showOnPc = false; // true = show accumulated strokes on PC transparent overlay
+  bool remoteVisible = true; // false when bound PC app/desktop/tab is hidden or switched away
   Offset scrollOffset = Offset.zero; // accumulated canvas offset from scrolling
   GlobalKey? toolbarKey;
 
@@ -170,6 +171,12 @@ class OhosInkController {
     notify();
   }
 
+  void setRemoteVisible(bool visible) {
+    if (remoteVisible == visible) return;
+    remoteVisible = visible;
+    notify();
+  }
+
   void undo() {
     if (strokes.isEmpty) return;
     strokes.removeLast();
@@ -177,9 +184,10 @@ class OhosInkController {
   }
 
   void clear() {
-    if (strokes.isEmpty && scrollOffset == Offset.zero) return;
+    if (strokes.isEmpty && scrollOffset == Offset.zero && remoteVisible) return;
     strokes.clear();
     scrollOffset = Offset.zero;
+    remoteVisible = true;
     notify();
   }
 
@@ -588,16 +596,24 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
                 GestureDetector(
                   onPanUpdate: (d) {
                     setState(() {
+                      final box = _toolbarKey.currentContext?.findRenderObject()
+                          as RenderBox?;
+                      final barW =
+                          (box != null && box.hasSize) ? box.size.width : 420.0;
+                      final barH =
+                          (box != null && box.hasSize) ? box.size.height : 48.0;
                       final cur = _toolbarPos ??
-                          Offset(
-                            (screen.width - 380).clamp(10.0, 2000.0) * 0.5,
-                            defaultTop,
-                          );
+                          ((box != null && box.hasSize)
+                              ? box.localToGlobal(Offset.zero)
+                              : Offset(
+                                  (screen.width - barW).clamp(4.0, 4000.0),
+                                  defaultTop,
+                                ));
                       _toolbarPos = Offset(
                         (cur.dx + d.delta.dx).clamp(
-                            4.0, (screen.width - 140).clamp(4.0, 4000.0)),
+                            4.0, (screen.width - barW).clamp(4.0, 4000.0)),
                         (cur.dy + d.delta.dy).clamp(
-                            4.0, (screen.height - 60).clamp(4.0, 4000.0)),
+                            4.0, (screen.height - barH).clamp(4.0, 4000.0)),
                       );
                     });
                   },
@@ -1033,7 +1049,7 @@ class _OhosInkPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final eraserPos = controller.activeEraserScreenPos;
-    if (controller.strokes.isNotEmpty) {
+    if (controller.strokes.isNotEmpty && controller.remoteVisible) {
       final vp = getViewport();
       final scale = vp.safeScale;
 
