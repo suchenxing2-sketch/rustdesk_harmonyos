@@ -48,12 +48,31 @@ class OhosInkController {
   double eraserWidth = 28.0; // screen px at erasing time (8 .. 72)
   bool eraserActive = false;
   OhosEraserMode eraserMode = OhosEraserMode.partial;
-  bool penOnly = false; // true = stylus draws, 1-finger passes through; false = stylus + finger
+  bool penOnly = false; // true = stylus draws, fingers operate PC; false = stylus + finger draw
+  bool scrollFollow = false; // true = shift ink with sent wheel scroll notches
+  double scrollStepCanvasPx = 60.0; // canvas px per wheel notch (20 .. 200)
+  Offset scrollOffset = Offset.zero; // accumulated canvas offset from scrolling
 
   /// Live eraser preview ring in screen coordinates (null when not dragging).
   Offset? activeEraserScreenPos;
 
   void notify() => revision.value++;
+
+  void applyWheelScroll(double dxNotches, double dyNotches) {
+    if (!scrollFollow || strokes.isEmpty) return;
+    if (dxNotches == 0 && dyNotches == 0) return;
+    scrollOffset += Offset(
+      dxNotches * scrollStepCanvasPx,
+      dyNotches * scrollStepCanvasPx,
+    );
+    notify();
+  }
+
+  void resetScrollOffset() {
+    if (scrollOffset == Offset.zero) return;
+    scrollOffset = Offset.zero;
+    notify();
+  }
 
   void undo() {
     if (strokes.isEmpty) return;
@@ -62,8 +81,9 @@ class OhosInkController {
   }
 
   void clear() {
-    if (strokes.isEmpty) return;
+    if (strokes.isEmpty && scrollOffset == Offset.zero) return;
     strokes.clear();
+    scrollOffset = Offset.zero;
     notify();
   }
 
@@ -125,6 +145,7 @@ class OhosInkOverlay extends StatefulWidget {
   final Future<void> Function()? onSaveToGallery;
   final Future<void> Function()? onSendToPc;
   final VoidCallback? onResetFit;
+  final ValueChanged<bool>? onPenOnlyChanged;
   final void Function(double scaleDelta, Offset focalPoint, Offset panDelta)?
       onTwoFingerTransform;
 
@@ -137,6 +158,7 @@ class OhosInkOverlay extends StatefulWidget {
     this.onSaveToGallery,
     this.onSendToPc,
     this.onResetFit,
+    this.onPenOnlyChanged,
     this.onTwoFingerTransform,
   });
 
@@ -263,8 +285,12 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
     if (_openPanel != null) {
       setState(() => _openPanel = null);
     }
-    _updatePinchStateOnDown(e);
-    if (_pinching) return;
+    // In penOnly mode, all touch gestures (1-finger control & 2-finger zoom/pan)
+    // belong exclusively to the underlying RawTouchGestureDetectorRegion.
+    if (!widget.controller.penOnly) {
+      _updatePinchStateOnDown(e);
+      if (_pinching) return;
+    }
     if (!_shouldDrawWith(e)) return;
     if (_activePointer != null && _activePointer != e.pointer) return;
     _activePointer = e.pointer;
@@ -272,7 +298,7 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
     final c = widget.controller;
     final vp = widget.getViewport();
     final scale = vp.safeScale;
-    final canvasPos = vp.screenToCanvas(e.localPosition);
+    final canvasPos = vp.screenToCanvas(e.localPosition) - c.scrollOffset;
 
     final isEraser =
         c.eraserActive || e.kind == PointerDeviceKind.invertedStylus;
@@ -310,7 +336,9 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
   }
 
   void _onPointerMove(PointerMoveEvent e) {
-    if (e.kind == PointerDeviceKind.touch && _touchPoints.length >= 2) {
+    if (!widget.controller.penOnly &&
+        e.kind == PointerDeviceKind.touch &&
+        _touchPoints.length >= 2) {
       _updatePinchOnMove(e);
       return;
     }
@@ -319,7 +347,7 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
     final c = widget.controller;
     final vp = widget.getViewport();
     final scale = vp.safeScale;
-    final canvasPos = vp.screenToCanvas(e.localPosition);
+    final canvasPos = vp.screenToCanvas(e.localPosition) - c.scrollOffset;
 
     final isEraser =
         c.eraserActive || e.kind == PointerDeviceKind.invertedStylus;
@@ -350,7 +378,9 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
   }
 
   void _onPointerUp(PointerEvent e) {
-    _updatePinchOnUp(e);
+    if (!widget.controller.penOnly) {
+      _updatePinchOnUp(e);
+    }
     if (_activePointer != e.pointer) return;
     _activePointer = null;
     _activeStroke = null;
@@ -527,8 +557,16 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
                             InkWell(
                               borderRadius: BorderRadius.circular(10),
                               splashFactory: NoSplash.splashFactory,
-                              onTap: () =>
-                                  setState(() => c.penOnly = !c.penOnly),
+                              onTap: () {
+                                setState(() {
+                                  c.penOnly = !c.penOnly;
+                                  _touchPoints.clear();
+                                  _lastPinchDist = null;
+                                  _lastPinchCenter = null;
+                                  _pinching = false;
+                                });
+                                widget.onPenOnlyChanged?.call(c.penOnly);
+                              },
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(
                                     horizontal: 6, vertical: 4),
@@ -539,6 +577,37 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
                                     fontWeight: FontWeight.w500,
                                     color: c.penOnly
                                         ? Colors.lightBlueAccent
+                                        : Colors.white70,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            // Scroll-follow toggle (shifts ink with sent wheel notches)
+                            InkWell(
+                              borderRadius: BorderRadius.circular(10),
+                              splashFactory: NoSplash.splashFactory,
+                              onTap: () {
+                                setState(() {
+                                  if (!c.scrollFollow) {
+                                    c.scrollFollow = true;
+                                    _openPanel = 'scroll';
+                                  } else {
+                                    _openPanel = _openPanel == 'scroll'
+                                        ? null
+                                        : 'scroll';
+                                  }
+                                });
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 6, vertical: 4),
+                                child: Text(
+                                  c.scrollFollow ? '随滚' : '定屏',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w500,
+                                    color: c.scrollFollow
+                                        ? Colors.amberAccent
                                         : Colors.white70,
                                   ),
                                 ),
@@ -604,10 +673,19 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
                                 onPressed: widget.onResetFit!,
                               ),
                             _toolIcon(
-                              icon: Icons.close,
-                              tooltip: '退出批注',
+                              icon: Icons.visibility_off,
+                              tooltip: '隐藏批注（保留笔迹）',
                               color: Colors.white70,
                               onPressed: widget.onClose,
+                            ),
+                            _toolIcon(
+                              icon: Icons.close,
+                              tooltip: '关闭并清空批注',
+                              color: Colors.white70,
+                              onPressed: () {
+                                c.clear();
+                                widget.onClose();
+                              },
                             ),
                           ],
                         ),
@@ -798,6 +876,84 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
                       ),
                     ),
                   ),
+                // Expandable Scroll-Follow sub-panel (estimated wheel sync)
+                if (_openPanel == 'scroll')
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Material(
+                      color: const Color(0xE81F2937),
+                      elevation: 6,
+                      borderRadius: BorderRadius.circular(16),
+                      clipBehavior: Clip.antiAlias,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 6),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            ChoiceChip(
+                              label: const Text('随滚跟随',
+                                  style: TextStyle(fontSize: 11)),
+                              selected: c.scrollFollow,
+                              visualDensity: VisualDensity.compact,
+                              materialTapTargetSize:
+                                  MaterialTapTargetSize.shrinkWrap,
+                              onSelected: (v) =>
+                                  setState(() => c.scrollFollow = v),
+                            ),
+                            const SizedBox(width: 8),
+                            const Text('步长',
+                                style: TextStyle(
+                                    color: Colors.white70, fontSize: 11)),
+                            SizedBox(
+                              width: 110,
+                              height: 24,
+                              child: SliderTheme(
+                                data: SliderTheme.of(context).copyWith(
+                                  trackHeight: 2.5,
+                                  thumbShape: const RoundSliderThumbShape(
+                                      enabledThumbRadius: 6),
+                                  overlayShape: const RoundSliderOverlayShape(
+                                      overlayRadius: 10),
+                                ),
+                                child: Slider(
+                                  value: c.scrollStepCanvasPx.clamp(20.0, 200.0),
+                                  min: 20.0,
+                                  max: 200.0,
+                                  divisions: 36,
+                                  onChanged: (v) => setState(
+                                    () => c.scrollStepCanvasPx =
+                                        v.roundToDouble(),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            SizedBox(
+                              width: 28,
+                              child: Text('${c.scrollStepCanvasPx.round()}',
+                                  textAlign: TextAlign.right,
+                                  style: const TextStyle(
+                                      color: Colors.white, fontSize: 11)),
+                            ),
+                            const SizedBox(width: 6),
+                            InkWell(
+                              borderRadius: BorderRadius.circular(8),
+                              onTap: () =>
+                                  setState(() => c.resetScrollOffset()),
+                              child: const Padding(
+                                padding: EdgeInsets.symmetric(
+                                    horizontal: 6, vertical: 3),
+                                child: Text('归零',
+                                    style: TextStyle(
+                                        color: Colors.lightBlueAccent,
+                                        fontSize: 11)),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
               ],
             ),
           ),
@@ -846,6 +1002,10 @@ class _OhosInkPainter extends CustomPainter {
       canvas.save();
       canvas.translate(vp.origin.dx, vp.origin.dy);
       canvas.scale(scale);
+      if (controller.scrollOffset != Offset.zero) {
+        canvas.translate(
+            controller.scrollOffset.dx, controller.scrollOffset.dy);
+      }
 
       final paint = Paint()
         ..style = PaintingStyle.stroke

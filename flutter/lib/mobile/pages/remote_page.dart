@@ -204,6 +204,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       ohosMiniWindow.addListener(_onOhosMiniWindowChanged);
       gFFI.ffiModel.addListener(_syncOhosLandscapeMultiWindow);
       gFFI.canvasModel.addListener(_syncOhosLandscapeMultiWindow);
+      inputModel.onOhosWheelScroll = _ohosInkController.applyWheelScroll;
       _syncOhosLandscapeMultiWindow();
     }
     gFFI.chatModel
@@ -286,6 +287,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       unawaited(platformFFI.setPointerVisible(true));
       unawaited(OhosCameraStreamController.stop());
       OhosDirectTransfer.stopPolling();
+      if (inputModel.onOhosWheelScroll == _ohosInkController.applyWheelScroll) {
+        inputModel.onOhosWheelScroll = null;
+      }
       _ohosInkController.dispose();
       _ohosPointerHidden = false;
     } else {
@@ -1046,14 +1050,18 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 }
               });
             }
+            final inkPenOnly =
+                isOhos && _ohosInkEnabled && _ohosInkController.penOnly;
+            final useTouchRegion = !physicalMouse || inkPenOnly;
             return Container(
               color: MyTheme.canvasColor,
-              child: _wrapOhosThreeFingerSwipe(withKeyHelpTools(physicalMouse
+              child: _wrapOhosThreeFingerSwipe(withKeyHelpTools(!useTouchRegion
                   ? getBodyForMobile()
                   : RawTouchGestureDetectorRegion(
                       child: getBodyForMobile(),
                       ffi: gFFI,
                       ohosDragSelectMode: _ohosDragSelectMode,
+                      ohosTouchOnly: inkPenOnly,
                     ))),
             );
           });
@@ -1542,6 +1550,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               onSaveToGallery: () => _exportOhosInkSnapshot(toPc: false),
               onSendToPc: () => _exportOhosInkSnapshot(toPc: true),
               onResetFit: () => gFFI.canvasModel.resetToFit(),
+              onPenOnlyChanged: (_) {
+                setState(() {});
+                _overlayRevision.value++;
+              },
               onTwoFingerTransform: (scaleDelta, focalPoint, panDelta) {
                 gFFI.canvasModel.updateScale(scaleDelta, focalPoint);
                 gFFI.canvasModel.panX(panDelta.dx);

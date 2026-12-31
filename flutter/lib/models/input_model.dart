@@ -1485,9 +1485,14 @@ class InputModel {
     await sendMouse('up', button);
   }
 
+  /// Optional listener notified when a wheel scroll notch is sent to the peer
+  /// (x, y in wheel notches; positive y scrolls content down on screen).
+  void Function(double dxNotches, double dyNotches)? onOhosWheelScroll;
+
   /// Send scroll event with scroll distance [y].
   Future<void> scroll(int y) async {
     if (isViewCamera) return;
+    onOhosWheelScroll?.call(0, y.toDouble());
     await bind.sessionSendMouse(
         sessionId: sessionId,
         msg: json
@@ -1497,6 +1502,7 @@ class InputModel {
   /// Send horizontal scroll event with scroll distance [x].
   Future<void> scrollX(int x) async {
     if (isViewCamera) return;
+    onOhosWheelScroll?.call(x.toDouble(), 0);
     await bind.sessionSendMouse(
         sessionId: sessionId,
         msg: json
@@ -2171,6 +2177,9 @@ class InputModel {
         dy = -accel;
       } else if (dy < 0) {
         dy = accel;
+      }
+      if (dx != 0 || dy != 0) {
+        onOhosWheelScroll?.call(dx.toDouble(), dy.toDouble());
       }
       bind.sessionSendMouse(
           sessionId: sessionId,

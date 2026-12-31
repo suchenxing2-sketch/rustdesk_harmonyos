@@ -77,6 +77,10 @@ class RawTouchGestureDetectorRegion extends StatefulWidget {
   /// When true on HarmonyOS, single-finger swipe sends left-button drag
   /// (desktop box-select) instead of scroll wheel.
   final bool ohosDragSelectMode;
+  /// When true on HarmonyOS (e.g. annotation pen-only mode), only finger
+  /// [PointerDeviceKind.touch] events are accepted by this detector so stylus
+  /// strokes never leak through as clicks/scrolls/drags on the remote PC.
+  final bool ohosTouchOnly;
   late final InputModel inputModel = ffi.inputModel;
   late final FfiModel ffiModel = ffi.ffiModel;
 
@@ -85,6 +89,7 @@ class RawTouchGestureDetectorRegion extends StatefulWidget {
     required this.ffi,
     this.isCamera = false,
     this.ohosDragSelectMode = false,
+    this.ohosTouchOnly = false,
   });
 
   @override
@@ -254,6 +259,7 @@ class _RawTouchGestureDetectorRegionState
   @override
   Widget build(BuildContext context) {
     return RawGestureDetector(
+      key: ValueKey<bool>(widget.ohosTouchOnly),
       child: widget.child,
       gestures: makeGestures(context),
     );
@@ -758,11 +764,15 @@ class _RawTouchGestureDetectorRegionState
         };
 
   makeGestures(BuildContext context) {
+    final supportedDevices = widget.ohosTouchOnly
+        ? const <PointerDeviceKind>{PointerDeviceKind.touch}
+        : null;
     return <Type, GestureRecognizerFactory>{
       // Official
       TapGestureRecognizer:
           GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
-              () => TapGestureRecognizer(), (instance) {
+              () => TapGestureRecognizer(supportedDevices: supportedDevices),
+              (instance) {
         instance
           ..onTapDown = onTapDown
           ..onTapUp = onTapUp
@@ -770,14 +780,16 @@ class _RawTouchGestureDetectorRegionState
       }),
       DoubleTapGestureRecognizer:
           GestureRecognizerFactoryWithHandlers<DoubleTapGestureRecognizer>(
-              () => DoubleTapGestureRecognizer(), (instance) {
+              () => DoubleTapGestureRecognizer(
+                  supportedDevices: supportedDevices), (instance) {
         instance
           ..onDoubleTapDown = onDoubleTapDown
           ..onDoubleTap = onDoubleTap;
       }),
       LongPressGestureRecognizer:
           GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
-              () => LongPressGestureRecognizer(), (instance) {
+              () => LongPressGestureRecognizer(
+                  supportedDevices: supportedDevices), (instance) {
         instance
           ..onLongPressDown = onLongPressDown
           ..onLongPressUp = onLongPressUp
@@ -787,7 +799,8 @@ class _RawTouchGestureDetectorRegionState
       // Customized
       HoldTapMoveGestureRecognizer:
           GestureRecognizerFactoryWithHandlers<HoldTapMoveGestureRecognizer>(
-              () => HoldTapMoveGestureRecognizer(),
+              () => HoldTapMoveGestureRecognizer(
+                  supportedDevices: supportedDevices),
               (instance) => instance
                 ..onHoldDragStart = onHoldDragStart
                 ..onHoldDragUpdate = onHoldDragUpdate
@@ -795,14 +808,16 @@ class _RawTouchGestureDetectorRegionState
                 ..onHoldDragEnd = onHoldDragEnd),
       DoubleFinerTapGestureRecognizer:
           GestureRecognizerFactoryWithHandlers<DoubleFinerTapGestureRecognizer>(
-              () => DoubleFinerTapGestureRecognizer(), (instance) {
+              () => DoubleFinerTapGestureRecognizer(
+                  supportedDevices: supportedDevices), (instance) {
         instance
           ..onDoubleFinerTap = onDoubleFinerTap
           ..onDoubleFinerTapDown = onDoubleFinerTapDown;
       }),
       CustomTouchGestureRecognizer:
           GestureRecognizerFactoryWithHandlers<CustomTouchGestureRecognizer>(
-              () => CustomTouchGestureRecognizer(), (instance) {
+              () => CustomTouchGestureRecognizer(
+                  supportedDevices: supportedDevices), (instance) {
         instance.onOneFingerPanStart =
             (DragStartDetails d) => onOneFingerPanStart(context, d);
         instance
