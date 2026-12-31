@@ -48,8 +48,6 @@ class OhosInkController {
   double eraserWidth = 28.0; // screen px at erasing time (8 .. 72)
   bool eraserActive = false;
   OhosEraserMode eraserMode = OhosEraserMode.partial;
-  static const double kScrollStepCanvasPx = 60.0; // matches remote wheel notch estimate
-
   bool penOnly = false; // true = stylus draws, fingers operate PC; false = stylus + finger draw
   Offset scrollOffset = Offset.zero; // accumulated canvas offset from scrolling
   GlobalKey? toolbarKey;
@@ -66,13 +64,10 @@ class OhosInkController {
     return rect.contains(globalPos);
   }
 
-  void applyWheelScroll(double dxNotches, double dyNotches) {
+  void addScrollDelta(Offset canvasDelta) {
     if (strokes.isEmpty) return;
-    if (dxNotches == 0 && dyNotches == 0) return;
-    scrollOffset += Offset(
-      dxNotches * kScrollStepCanvasPx,
-      dyNotches * kScrollStepCanvasPx,
-    );
+    if (canvasDelta.dx == 0 && canvasDelta.dy == 0) return;
+    scrollOffset += canvasDelta;
     notify();
   }
 

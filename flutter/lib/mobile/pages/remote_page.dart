@@ -34,6 +34,7 @@ import '../../utils/ohos_session_window.dart';
 import '../widgets/dialog.dart';
 import '../widgets/custom_scale_widget.dart';
 import '../widgets/ohos_ink_overlay.dart';
+import '../widgets/ohos_scroll_tracker.dart';
 
 final initText = '1' * 1024;
 
@@ -106,6 +107,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   bool _ohosInkEnabled = false;
   final OhosInkController _ohosInkController = OhosInkController();
   final GlobalKey _ohosInkCaptureKey = GlobalKey();
+  final GlobalKey _ohosVideoCaptureKey = GlobalKey();
+  OhosScrollTracker? _ohosScrollTracker;
   String _value = '';
   Orientation? _currentOrientation;
   Size? _lastOhosWindowSize;
@@ -204,7 +207,20 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       ohosMiniWindow.addListener(_onOhosMiniWindowChanged);
       gFFI.ffiModel.addListener(_syncOhosLandscapeMultiWindow);
       gFFI.canvasModel.addListener(_syncOhosLandscapeMultiWindow);
-      inputModel.onOhosWheelScroll = _ohosInkController.applyWheelScroll;
+      _ohosScrollTracker = OhosScrollTracker(
+        videoBoundaryKey: _ohosVideoCaptureKey,
+        getCanvasScale: () {
+          var s = gFFI.canvasModel.scale;
+          if (gFFI.ffiModel.isPeerLinux) {
+            final displays = gFFI.ffiModel.pi.getCurDisplays();
+            if (displays.isNotEmpty) s = s / displays[0].scale;
+          }
+          return s;
+        },
+        hasStrokes: () => _ohosInkEnabled && _ohosInkController.strokes.isNotEmpty,
+        onScrollDelta: _ohosInkController.addScrollDelta,
+      );
+      inputModel.onOhosWheelScroll = _ohosScrollTracker!.onWheelScroll;
       _syncOhosLandscapeMultiWindow();
     }
     gFFI.chatModel
@@ -287,9 +303,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       unawaited(platformFFI.setPointerVisible(true));
       unawaited(OhosCameraStreamController.stop());
       OhosDirectTransfer.stopPolling();
-      if (inputModel.onOhosWheelScroll == _ohosInkController.applyWheelScroll) {
+      if (_ohosScrollTracker != null &&
+          inputModel.onOhosWheelScroll == _ohosScrollTracker!.onWheelScroll) {
         inputModel.onOhosWheelScroll = null;
       }
+      _ohosScrollTracker?.dispose();
+      _ohosScrollTracker = null;
       _ohosInkController.dispose();
       _ohosPointerHidden = false;
     } else {
@@ -1053,12 +1072,18 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             final inkPenOnly =
                 isOhos && _ohosInkEnabled && _ohosInkController.penOnly;
             final useTouchRegion = !physicalMouse || inkPenOnly;
+            final mobileBody = isOhos
+                ? RepaintBoundary(
+                    key: _ohosVideoCaptureKey,
+                    child: getBodyForMobile(),
+                  )
+                : getBodyForMobile();
             return Container(
               color: MyTheme.canvasColor,
               child: _wrapOhosThreeFingerSwipe(withKeyHelpTools(!useTouchRegion
-                  ? getBodyForMobile()
+                  ? mobileBody
                   : RawTouchGestureDetectorRegion(
-                      child: getBodyForMobile(),
+                      child: mobileBody,
                       ffi: gFFI,
                       ohosDragSelectMode: _ohosDragSelectMode,
                       ohosTouchOnly: inkPenOnly,
