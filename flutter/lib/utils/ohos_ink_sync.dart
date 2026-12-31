@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/widgets.dart';
 
 import '../common.dart';
+import '../models/platform_model.dart';
 import '../mobile/widgets/ohos_ink_overlay.dart';
 
 const int _kInkSyncPort = 21120;
