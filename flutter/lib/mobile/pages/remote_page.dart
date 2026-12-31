@@ -1833,6 +1833,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         onPressed: () => unawaited(showOhosCameraStreamSheet(context)),
       ));
       menus.add(TTextMenu(
+        child: const Text('性能模式 (Fn+Q)'),
+        trailingIcon: const Icon(Icons.speed, color: Colors.lightBlueAccent, size: 20),
+        onPressed: () => unawaited(showOhosLegionPowerModeSheet(context)),
+      ));
+      menus.add(TTextMenu(
         child: const Text('重启电脑', style: TextStyle(color: Colors.orange)),
         trailingIcon: const Icon(Icons.restart_alt, color: Colors.orange, size: 20),
         onPressed: () => unawaited(confirmAndRebootOhosPc(context)),
