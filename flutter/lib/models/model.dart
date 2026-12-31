@@ -2660,7 +2660,9 @@ class CanvasModel with ChangeNotifier {
   }
 
   void moveDesktopMouse(double x, double y) {
-    if (size.width == 0 || size.height == 0) {
+    // On HarmonyOS, moving a physical mouse inside a zoomed canvas should not
+    // auto-pan the viewport under the cursor; users pan explicitly via touch.
+    if (isOhos || size.width == 0 || size.height == 0) {
       return;
     }
 
