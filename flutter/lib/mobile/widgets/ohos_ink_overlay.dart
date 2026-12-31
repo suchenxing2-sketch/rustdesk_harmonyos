@@ -55,6 +55,98 @@ class OhosInkController {
   /// Live eraser preview ring in screen coordinates (null when not dragging).
   Offset? activeEraserScreenPos;
 
+  /// Handles stylus drawing/erasing when invoked from a parent Listener in
+  /// penOnly mode (where the ink CustomPaint is wrapped in IgnorePointer so
+  /// fingers go straight to the remote desktop with zero interference).
+  OhosInkStroke? _externalActiveStroke;
+  int? _externalActivePointer;
+
+  void handleStylusDown(PointerDownEvent e, OhosInkViewport vp) {
+    if (!penOnly) return;
+    if (e.kind != PointerDeviceKind.stylus &&
+        e.kind != PointerDeviceKind.invertedStylus) return;
+    if (isGlobalPointOverToolbar(e.position)) return;
+    if (_externalActivePointer != null && _externalActivePointer != e.pointer) {
+      return;
+    }
+    _externalActivePointer = e.pointer;
+    final scale = vp.safeScale;
+    final canvasPos = vp.screenToCanvas(e.localPosition) - scrollOffset;
+    final isEraser =
+        eraserActive || e.kind == PointerDeviceKind.invertedStylus;
+    if (isEraser) {
+      activeEraserScreenPos = e.localPosition;
+      if (eraserMode == OhosEraserMode.stroke) {
+        _externalActiveStroke = null;
+        eraseWholeStrokeAt(canvasPos,
+            canvasRadius: (eraserWidth * 0.5) / scale);
+        notify();
+      } else {
+        final s = OhosInkStroke(
+          color: Colors.transparent,
+          width: eraserWidth / scale,
+          isEraser: true,
+        );
+        s.points.add(canvasPos);
+        _externalActiveStroke = s;
+        strokes.add(s);
+        notify();
+      }
+      return;
+    }
+    activeEraserScreenPos = null;
+    final stroke = OhosInkStroke(
+      color: color,
+      width: penWidth / scale,
+      isEraser: false,
+    );
+    stroke.points.add(canvasPos);
+    _externalActiveStroke = stroke;
+    strokes.add(stroke);
+    notify();
+  }
+
+  void handleStylusMove(PointerMoveEvent e, OhosInkViewport vp) {
+    if (_externalActivePointer != e.pointer) return;
+    final scale = vp.safeScale;
+    final canvasPos = vp.screenToCanvas(e.localPosition) - scrollOffset;
+    final isEraser =
+        eraserActive || e.kind == PointerDeviceKind.invertedStylus;
+    if (isEraser) {
+      activeEraserScreenPos = e.localPosition;
+      if (eraserMode == OhosEraserMode.stroke) {
+        eraseWholeStrokeAt(canvasPos,
+            canvasRadius: (eraserWidth * 0.5) / scale);
+        notify();
+        return;
+      }
+    }
+    final stroke = _externalActiveStroke;
+    if (stroke == null) return;
+    if (stroke.points.isNotEmpty) {
+      final last = stroke.points.last;
+      final minDist = 1.0 / scale;
+      final dx = canvasPos.dx - last.dx;
+      final dy = canvasPos.dy - last.dy;
+      if (dx * dx + dy * dy < minDist * minDist) {
+        if (isEraser) notify();
+        return;
+      }
+    }
+    stroke.points.add(canvasPos);
+    notify();
+  }
+
+  void handleStylusUp(PointerEvent e) {
+    if (_externalActivePointer != e.pointer) return;
+    _externalActivePointer = null;
+    _externalActiveStroke = null;
+    if (activeEraserScreenPos != null) {
+      activeEraserScreenPos = null;
+      notify();
+    }
+  }
+
   void notify() => revision.value++;
 
   bool isGlobalPointOverToolbar(Offset globalPos) {
@@ -439,23 +531,28 @@ class _OhosInkOverlayState extends State<OhosInkOverlay> {
 
     return Stack(
       children: [
-        // Isolated ink drawing surface locked to the remote canvas viewport
+        // Isolated ink drawing surface locked to the remote canvas viewport.
+        // In penOnly mode, IgnorePointer guarantees fingers go straight to the
+        // remote desktop with zero hit-test interference; stylus events are
+        // routed from the parent Listener in remote_page.dart.
         Positioned.fill(
-          child: Listener(
-            behavior:
-                c.penOnly ? HitTestBehavior.translucent : HitTestBehavior.opaque,
-            onPointerDown: _onPointerDown,
-            onPointerMove: _onPointerMove,
-            onPointerUp: _onPointerUp,
-            onPointerCancel: _onPointerUp,
-            child: RepaintBoundary(
-              child: CustomPaint(
-                painter: _OhosInkPainter(
-                  controller: c,
-                  repaint: _mergedRepaint,
-                  getViewport: widget.getViewport,
+          child: IgnorePointer(
+            ignoring: c.penOnly,
+            child: Listener(
+              behavior: HitTestBehavior.opaque,
+              onPointerDown: _onPointerDown,
+              onPointerMove: _onPointerMove,
+              onPointerUp: _onPointerUp,
+              onPointerCancel: _onPointerUp,
+              child: RepaintBoundary(
+                child: CustomPaint(
+                  painter: _OhosInkPainter(
+                    controller: c,
+                    repaint: _mergedRepaint,
+                    getViewport: widget.getViewport,
+                  ),
+                  size: Size.infinite,
                 ),
-                size: Size.infinite,
               ),
             ),
           ),

@@ -281,6 +281,10 @@ class _RawTouchGestureDetectorRegionState
   bool get _ohosThreeFingerBlocked => isOhos && ohosThreeFingerGestureLocked;
 
   onTapDown(TapDownDetails d) async {
+    if (isOhos && widget.ohosTouchOnly) {
+      debugPrint(
+          'ohosTouchOnly onTapDown kind=${d.kind} pos=${d.localPosition} blocked=$_ohosThreeFingerBlocked touch=${ffiModel.touchMode}');
+    }
     if (_ohosThreeFingerBlocked) return;
     _stopSwipeFling();
     lastDeviceKind = d.kind;
@@ -508,6 +512,10 @@ class _RawTouchGestureDetectorRegionState
     final TapDownDetails? lastTapDownDetails = _lastTapDownDetails;
     _lastTapDownDetails = null;
     lastDeviceKind = d.kind ?? lastDeviceKind;
+    if (isOhos && widget.ohosTouchOnly) {
+      debugPrint(
+          'ohosTouchOnly onOneFingerPanStart kind=${d.kind} last=$lastDeviceKind scroll=$_singleFingerScrollEnabled pos=${d.localPosition}');
+    }
     if (isNotTouchBasedDevice()) {
       return;
     }

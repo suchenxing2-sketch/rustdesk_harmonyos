@@ -1536,9 +1536,45 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     }
   }
 
+  OhosInkViewport _getOhosInkViewport() {
+    final c = gFFI.canvasModel;
+    var s = c.scale;
+    if (gFFI.ffiModel.isPeerLinux) {
+      final displays = gFFI.ffiModel.pi.getCurDisplays();
+      if (displays.isNotEmpty) {
+        s = s / displays[0].scale;
+      }
+    }
+    return OhosInkViewport(
+      origin: Offset(c.x, c.y + c.getAdjustY()),
+      scale: s,
+    );
+  }
+
   Widget withKeyHelpTools(Widget body) => RepaintBoundary(
         key: _ohosInkCaptureKey,
-        child: Stack(children: [
+        child: Listener(
+          onPointerDown: (e) {
+            if (isOhos && _ohosInkEnabled && _ohosInkController.penOnly) {
+              _ohosInkController.handleStylusDown(e, _getOhosInkViewport());
+            }
+          },
+          onPointerMove: (e) {
+            if (isOhos && _ohosInkEnabled && _ohosInkController.penOnly) {
+              _ohosInkController.handleStylusMove(e, _getOhosInkViewport());
+            }
+          },
+          onPointerUp: (e) {
+            if (isOhos && _ohosInkEnabled && _ohosInkController.penOnly) {
+              _ohosInkController.handleStylusUp(e);
+            }
+          },
+          onPointerCancel: (e) {
+            if (isOhos && _ohosInkEnabled && _ohosInkController.penOnly) {
+              _ohosInkController.handleStylusUp(e);
+            }
+          },
+          child: Stack(children: [
         Positioned.fill(child: body),
         Obx(() {
           final chatKeyboardRequested =
@@ -1562,20 +1598,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             child: OhosInkOverlay(
               controller: _ohosInkController,
               canvasListenable: gFFI.canvasModel,
-              getViewport: () {
-                final c = gFFI.canvasModel;
-                var s = c.scale;
-                if (gFFI.ffiModel.isPeerLinux) {
-                  final displays = gFFI.ffiModel.pi.getCurDisplays();
-                  if (displays.isNotEmpty) {
-                    s = s / displays[0].scale;
-                  }
-                }
-                return OhosInkViewport(
-                  origin: Offset(c.x, c.y + c.getAdjustY()),
-                  scale: s,
-                );
-              },
+              getViewport: _getOhosInkViewport,
               onSaveToGallery: () => _exportOhosInkSnapshot(toPc: false),
               onSendToPc: () => _exportOhosInkSnapshot(toPc: true),
               onResetFit: () => gFFI.canvasModel.resetToFit(),
@@ -1595,6 +1618,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             ),
           ),
       ]),
+        ),
       );
 
   Widget getBodyForMobile() {
