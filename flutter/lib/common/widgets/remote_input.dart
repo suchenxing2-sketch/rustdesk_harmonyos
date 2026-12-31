@@ -266,6 +266,7 @@ class _RawTouchGestureDetectorRegionState
   }
 
   bool isNotTouchBasedDevice() {
+    if (widget.ohosTouchOnly) return false;
     return !kTouchBasedDeviceKinds.contains(lastDeviceKind);
   }
 
@@ -841,6 +842,7 @@ class RawPointerMouseRegion extends StatelessWidget {
   final PointerExitEventListener? onExit;
   final PointerDownEventListener? onPointerDown;
   final PointerUpEventListener? onPointerUp;
+  final bool Function(Offset globalPosition)? blockPointerAt;
 
   RawPointerMouseRegion({
     this.onEnter,
@@ -848,6 +850,7 @@ class RawPointerMouseRegion extends StatelessWidget {
     this.cursor,
     this.onPointerDown,
     this.onPointerUp,
+    this.blockPointerAt,
     required this.inputModel,
     required this.child,
   });
@@ -855,17 +858,28 @@ class RawPointerMouseRegion extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Listener(
-      onPointerHover: inputModel.onPointHoverImage,
+      onPointerHover: (evt) {
+        if (blockPointerAt?.call(evt.position) == true) return;
+        inputModel.onPointHoverImage(evt);
+      },
       onPointerDown: (evt) {
+        if (blockPointerAt?.call(evt.position) == true) return;
         onPointerDown?.call(evt);
         inputModel.onPointDownImage(evt);
       },
       onPointerUp: (evt) {
+        if (blockPointerAt?.call(evt.position) == true) return;
         onPointerUp?.call(evt);
         inputModel.onPointUpImage(evt);
       },
-      onPointerMove: inputModel.onPointMoveImage,
-      onPointerSignal: inputModel.onPointerSignalImage,
+      onPointerMove: (evt) {
+        if (blockPointerAt?.call(evt.position) == true) return;
+        inputModel.onPointMoveImage(evt);
+      },
+      onPointerSignal: (evt) {
+        if (blockPointerAt?.call(evt.position) == true) return;
+        inputModel.onPointerSignalImage(evt);
+      },
       onPointerPanZoomStart: inputModel.onPointerPanZoomStart,
       onPointerPanZoomUpdate: inputModel.onPointerPanZoomUpdate,
       onPointerPanZoomEnd: inputModel.onPointerPanZoomEnd,

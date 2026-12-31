@@ -1229,6 +1229,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       cursor: (!isOhos && ffiModel.keyboard)
           ? SystemMouseCursors.none
           : MouseCursor.defer,
+      blockPointerAt: (pos) =>
+          isOhos &&
+          _ohosInkEnabled &&
+          _ohosInkController.isGlobalPointOverToolbar(pos),
       onEnter: (evt) {
         if (isOhos && evt.kind == PointerDeviceKind.mouse) {
           _ohosMouseInside = true;
